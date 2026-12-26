@@ -22,7 +22,7 @@ decisões de arquitetura por trás de cada escolha.
 | **Pydantic** | Validação de schemas (`NaoConformidade`, `Diagnostico`, etc.) | 2.9+ |
 | **FastAPI** | API web local (lotes, investigação, ajuste de ciclo) | 0.115+ |
 | **Uvicorn** | Servidor ASGI | 0.32+ |
-| **Jinja2** | Template do relatório HTML | 3.1+ |
+| **Jinja2** | Template do relatório, convertido em PDF | 3.1+ |
 | **SQLite** (`sqlite3`, stdlib) | Leitura de `data/biotecpredict.db` e da fixture de teste; persistência do checkpointer | 3.x |
 | **PyYAML** | Carga de `config/regras_bioprocesso.yaml` | 6.0+ |
 | **python-dotenv** | Carga de `.env` | 1.0+ |
@@ -66,7 +66,7 @@ determinismo no CI).
 
 ## LLM plugável e fallback
 
-`config.py::get_llm()` monta a cadeia principal + fallback:
+`llm.py::get_llm()` monta a cadeia principal + fallback:
 
 ```
 Groq (LLM_PROVIDER/LLM_MODEL, principal, gratuito, cota diária generosa)
@@ -103,7 +103,7 @@ orquestrar_analise           → identifica categoria_principal, fan-out (Fase 2
         ↓                                        ↓
 5 Porquês (ancorado)         → nós LLM   pre_busca_rag → busca semântica na base de conhecimento
         ↓                                        ↓
-gerar_causa_raiz             → Diagnostico ──→ recomendar_tratativa (join, Fase 2, tool consultar_recorrencia)
+gerar_causa_raiz             → Diagnostico ──→ recomendar_tratativa (lê candidatos_rag do estado; tool consultar_recorrencia)
         ↓
 reports.py                   → tabela relatorios (SQLite local ou Postgres)
         ↓
@@ -114,8 +114,8 @@ Revisão do operador          → link do relatório já disponível, PDF gerado
 
 ## Dataset
 
-**Fonte de demonstração:** `data/biotecpredict.db`, colocada manualmente,
-nunca versionada, montada a partir do dataset curado e versionado
+**Fonte de demonstração:** `data/biotecpredict.db`, sintética e
+versionada desde a Fase 2, montada a partir do dataset curado e versionado
 `data/simulacao_causa_raiz/csv/` (15 lotes), classificado pelo motor real do
 [BiotecPredict](https://github.com/micheleoliveiracod/Projeto-avaliativo-M1-2-BiotecPredict)
 (`ComplianceService`/`MLModel`, não reimplementado por este projeto).
@@ -125,7 +125,7 @@ sintética e determinística, estática e versionada, mesmo schema, usada só
 por `tests/`.
 
 Ver `specs/design.md` § Estratégia de dados para o schema completo
-(`batches`, `sensor_readings`, `predictions`) e a proveniência de cada
+(`batches`, `sensor_readings`) e a proveniência de cada
 valor.
 
 ---
@@ -139,7 +139,7 @@ isso é um agente para a distinção completa.
 
 | Etapa | Tipo | Componente | Localização |
 |---|---|---|---|
-| Identificar parâmetros fora da faixa | Determinístico | `preparar_contexto` | `nodes.py` |
+| Identificar parâmetros fora da faixa | Determinístico | `preparar_contexto` | `avaliacao.py` |
 | Formular pergunta (Ishikawa/5 Porquês) | Agêntico (LLM) | `formular_pergunta_ishikawa`, `formular_porque` | `nodes.py` |
 | Consultar biosensor | Ferramenta | `consultar_leituras_biosensor` | `tools.py` |
 | Validar resposta (Camada 1) | Determinístico | `validar_resposta_operador` | `tools.py` |
@@ -165,6 +165,8 @@ isso é um agente para a distinção completa.
 - `test_config.py`, cadeia de fallback de LLM (Groq → Gemini → Anthropic →
   OpenAI, Fase 2) com provedores mockados (`pytest-mock`), nunca uma chamada real;
   cobre o caso de todos os provedores configurados falhando (`FalhaLLMError`).
+- `test_investigacao.py`, ciclo da investigação: retomada da pergunta
+  pendente, falha no meio de uma etapa, limite de tentativas e ajuste.
 - `test_backend.py`, rotas do `backend/main.py` via `TestClient`
   (`httpx`), com o grafo mockado onde precisa executar um nó agêntico; e o
   contrato `GET /openapi.json` validado com `openapi-spec-validator`.
@@ -216,5 +218,5 @@ isso é um agente para a distinção completa.
 
 ## Ambiente de Desenvolvimento
 
-Claude Code, com specs versionadas em `specs/` guiando a implementação ,
+Claude Code, com specs versionadas em `specs/` guiando a implementação,
 ver `docs/prompts.md` para o histórico completo de decisões.

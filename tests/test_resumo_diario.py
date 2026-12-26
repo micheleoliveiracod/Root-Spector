@@ -7,8 +7,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import UTC, date, datetime
 
-from root_cause_agent import reports, resumo_diario
-from root_cause_agent.config import _SQL_CRIAR_TABELA_EVENTOS_LOG_SQLITE
+from root_cause_agent import banco, config, reports, resumo_diario
 from root_cause_agent.models import (
     CasoSemelhante,
     CategoriaAnalise,
@@ -19,6 +18,7 @@ from root_cause_agent.models import (
     RespostaIshikawa,
     RiskPrediction,
 )
+from root_cause_agent.observabilidade import DDL_EVENTOS_LOG
 
 DIA = date(2026, 8, 22)
 
@@ -65,7 +65,7 @@ def _diagnostico(
 def _escrever_relatorio(diagnostico: Diagnostico) -> None:
     """Grava o Diagnostico na tabela `relatorios` de fixture, via
     reports.py::salvar_relatorio, o mesmo caminho de produção -- o teste
-    precisa ter chamado antes `monkeypatch.setattr(reports,
+    precisa ter chamado antes `monkeypatch.setattr(config,
     'OBSERVABILIDADE_DB_PATH', ...)` pra não tocar no banco real."""
     reports.salvar_relatorio(diagnostico)
 
@@ -74,10 +74,10 @@ def _escrever_eventos(caminho_db, eventos: list[dict]) -> None:
     """Cria a tabela eventos_log num banco SQLite de fixture e insere os
     eventos dados, preenchendo com None qualquer coluna não informada
     (mensagens diferentes usam colunas diferentes, ver
-    config.py::_HandlerBancoDeDados.emit)."""
+    observabilidade.py::HandlerBancoDeDados.emit)."""
     caminho_db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(caminho_db))
-    conn.execute(_SQL_CRIAR_TABELA_EVENTOS_LOG_SQLITE)
+    banco.criar_tabela(conn, DDL_EVENTOS_LOG)
     colunas = [
         "timestamp",
         "nivel",
@@ -103,8 +103,7 @@ def _escrever_eventos(caminho_db, eventos: list[dict]) -> None:
 
 
 def test_dia_sem_investigacoes_devolve_lista_vazia(tmp_path, monkeypatch):
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", tmp_path / "vazio.db")
-    monkeypatch.setattr(resumo_diario, "OBSERVABILIDADE_DB_PATH", tmp_path / "vazio.db")
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", tmp_path / "vazio.db")
 
     resultado = resumo_diario.montar_resumo_diario(DIA, base_url="http://localhost:8000")
 
@@ -117,8 +116,7 @@ def test_dia_sem_investigacoes_devolve_lista_vazia(tmp_path, monkeypatch):
 
 def test_investigacao_do_dia_aparece_com_link_de_pdf_e_recorrencia(tmp_path, monkeypatch):
     caminho_db = tmp_path / "banco.db"
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", caminho_db)
-    monkeypatch.setattr(resumo_diario, "OBSERVABILIDADE_DB_PATH", caminho_db)
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", caminho_db)
 
     caso = CasoSemelhante(
         batch_id=1, categoria_principal="Maquina", causa_raiz="antiga", gerado_em=datetime.now(UTC)
@@ -144,8 +142,7 @@ def test_investigacao_do_dia_aparece_com_link_de_pdf_e_recorrencia(tmp_path, mon
 
 def test_investigacao_sem_casos_semelhantes_mostra_caso_inedito(tmp_path, monkeypatch):
     caminho_db = tmp_path / "banco.db"
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", caminho_db)
-    monkeypatch.setattr(resumo_diario, "OBSERVABILIDADE_DB_PATH", caminho_db)
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", caminho_db)
 
     diagnostico = _diagnostico(12, datetime(2026, 8, 22, 10, 0, tzinfo=UTC))
     _escrever_relatorio(diagnostico)
@@ -158,8 +155,7 @@ def test_investigacao_sem_casos_semelhantes_mostra_caso_inedito(tmp_path, monkey
 
 def test_relatorios_de_outro_dia_nao_entram_no_resumo(tmp_path, monkeypatch):
     caminho_db = tmp_path / "banco.db"
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", caminho_db)
-    monkeypatch.setattr(resumo_diario, "OBSERVABILIDADE_DB_PATH", caminho_db)
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", caminho_db)
 
     _escrever_relatorio(_diagnostico(13, datetime(2026, 8, 21, 23, 59, tzinfo=UTC)))
     _escrever_relatorio(_diagnostico(14, datetime(2026, 8, 23, 0, 0, tzinfo=UTC)))
@@ -171,8 +167,7 @@ def test_relatorios_de_outro_dia_nao_entram_no_resumo(tmp_path, monkeypatch):
 
 def test_respostas_com_2_tentativas_e_contada(tmp_path, monkeypatch):
     caminho_db = tmp_path / "banco.db"
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", caminho_db)
-    monkeypatch.setattr(resumo_diario, "OBSERVABILIDADE_DB_PATH", caminho_db)
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", caminho_db)
 
     diagnostico = _diagnostico(
         15, datetime(2026, 8, 22, 10, 0, tzinfo=UTC), tentativas_extra=True
@@ -186,8 +181,7 @@ def test_respostas_com_2_tentativas_e_contada(tmp_path, monkeypatch):
 
 def test_eficiencia_operacional_agrega_eventos_do_dia(tmp_path, monkeypatch):
     caminho_db = tmp_path / "observabilidade.db"
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", caminho_db)
-    monkeypatch.setattr(resumo_diario, "OBSERVABILIDADE_DB_PATH", caminho_db)
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", caminho_db)
 
     _escrever_eventos(
         caminho_db,
@@ -281,11 +275,8 @@ def test_eventos_do_dia_usa_postgres_quando_database_url_definida(tmp_path, monk
     }
 
     class _ConexaoFake:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
+        def close(self):
+            pass
 
         def execute(self, sql, parametros=None):
             if "relatorios" in sql:
@@ -308,3 +299,16 @@ def test_eventos_do_dia_usa_postgres_quando_database_url_definida(tmp_path, monk
         "preparar_contexto": 2.0
     }
     assert resultado["eficiencia_operacional"]["tempo_medio_investigacao_s"] == 2.0
+
+
+def test_lote_ajustado_no_mesmo_dia_aparece_uma_vez_com_o_ultimo_ciclo():
+    primeiro = _diagnostico(18, datetime(2026, 8, 22, 10, 0, tzinfo=UTC))
+    segundo = _diagnostico(18, datetime(2026, 8, 22, 15, 0, tzinfo=UTC))
+    segundo.causa_raiz = "causa raiz revisada"
+    _escrever_relatorio(primeiro)
+    _escrever_relatorio(segundo)
+
+    resultado = resumo_diario.montar_resumo_diario(DIA, base_url="http://localhost:8000")
+
+    assert resultado["total_investigacoes"] == 1
+    assert resultado["investigacoes"][0]["causa_raiz"] == "causa raiz revisada"

@@ -9,14 +9,13 @@ interface Props {
   processando: boolean;
 }
 
-// classificação e predição de risco às vezes divergem em severidade; a
-// situação mostrada ao operador usa a pior das duas, mas os dois códigos
-// técnicos originais continuam visíveis em .estado-codigo.
+// A situação exibida é a pior entre classificação e risco. Um sinal ausente
+// pesa mais que "ok": sem ele, não dá para afirmar que o lote está aceitável.
 const SEVERIDADE: Record<string, number> = {
   "estado--critical": 3,
   "estado--warn": 2,
-  "estado--ok": 1,
-  "estado--neutral": 0,
+  "estado--neutral": 1,
+  "estado--ok": 0,
 };
 
 function situacaoLote(lote: Lote) {
@@ -24,7 +23,7 @@ function situacaoLote(lote: Lote) {
   const porRisco = estadoLote(lote.risk_prediction);
   const pior =
     SEVERIDADE[porRisco.classe] > SEVERIDADE[porClassificacao.classe] ? porRisco : porClassificacao;
-  return { ...pior, codigo: `${lote.classification} / ${lote.risk_prediction}` };
+  return { ...pior, codigo: `${lote.classification} / ${lote.risk_prediction ?? "sem predição"}` };
 }
 
 export function ListaLotes({ onEscolher, processando }: Props) {
@@ -34,14 +33,9 @@ export function ListaLotes({ onEscolher, processando }: Props) {
 
   useEffect(() => {
     listarLotes()
-      .then((dados) => {
-        setLotes(dados);
-        setCarregando(false);
-      })
-      .catch((e) => {
-        setErro((e as Error).message);
-        setCarregando(false);
-      });
+      .then(setLotes)
+      .catch((e) => setErro((e as Error).message))
+      .finally(() => setCarregando(false));
   }, []);
 
   if (carregando) {

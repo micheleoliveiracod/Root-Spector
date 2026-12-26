@@ -62,6 +62,17 @@ describe("ListaLotes", () => {
     ).toBeInTheDocument();
   });
 
+  it("não mostra como aceitável um lote sem predição de risco", async () => {
+    vi.mocked(api.listarLotes).mockResolvedValue([
+      { ...LOTES[0], batch_id: 900, risk_prediction: null, elegivel: true },
+    ]);
+    render(<ListaLotes onEscolher={() => {}} processando={false} />);
+
+    expect(await screen.findByText("Sem predição")).toBeInTheDocument();
+    expect(screen.getByText("Avaliar antes de liberar")).toBeInTheDocument();
+    expect(screen.queryByText("Aceitável")).not.toBeInTheDocument();
+  });
+
   it("mostra uma mensagem de erro quando a lista de lotes falha ao carregar", async () => {
     vi.mocked(api.listarLotes).mockRejectedValue(new Error("Chave de API ausente ou inválida."));
     render(<ListaLotes onEscolher={() => {}} processando={false} />);

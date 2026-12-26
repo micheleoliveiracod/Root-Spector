@@ -8,47 +8,38 @@ interface Props {
   processando: boolean;
 }
 
+function salvarArquivo(blob: Blob, nome: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = nome;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function useDownload(buscar: () => Promise<Blob>, nome: string) {
+  const [baixando, setBaixando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+
+  async function baixar() {
+    setBaixando(true);
+    setErro(null);
+    try {
+      salvarArquivo(await buscar(), nome);
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "Falha ao baixar o relatório.");
+    } finally {
+      setBaixando(false);
+    }
+  }
+
+  return { baixando, erro, baixar };
+}
+
 export function RevisaoRespostas({ revisao, onAjustar, onReiniciar, processando }: Props) {
-  const [gerandoPdf, setGerandoPdf] = useState(false);
-  const [erroPdf, setErroPdf] = useState<string | null>(null);
-  const [baixandoJson, setBaixandoJson] = useState(false);
-  const [erroJson, setErroJson] = useState<string | null>(null);
-
-  async function baixarPdf() {
-    setGerandoPdf(true);
-    setErroPdf(null);
-    try {
-      const blob = await gerarRelatorioPdf(revisao.thread_id);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${revisao.thread_id}_relatorio.pdf`;
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch (erro) {
-      setErroPdf(erro instanceof Error ? erro.message : "Falha ao gerar o relatório.");
-    } finally {
-      setGerandoPdf(false);
-    }
-  }
-
-  async function baixarJson() {
-    setBaixandoJson(true);
-    setErroJson(null);
-    try {
-      const blob = await baixarRelatorioJson(revisao.relatorio.json);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${revisao.thread_id}_relatorio.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch (erro) {
-      setErroJson(erro instanceof Error ? erro.message : "Falha ao baixar o relatório.");
-    } finally {
-      setBaixandoJson(false);
-    }
-  }
+  const nome = `${revisao.thread_id}_relatorio`;
+  const pdf = useDownload(() => gerarRelatorioPdf(revisao.thread_id), `${nome}.pdf`);
+  const json = useDownload(() => baixarRelatorioJson(revisao.relatorio.json), `${nome}.json`);
 
   return (
     <div className="card section">
@@ -94,22 +85,34 @@ export function RevisaoRespostas({ revisao, onAjustar, onReiniciar, processando 
       <p>{revisao.causa_raiz}</p>
       <p className="muted">{revisao.narrativa}</p>
 
+      {revisao.recomendacao_tratativa && (
+        <>
+          <h3>Recomendação de tratativa</h3>
+          <p>{revisao.recomendacao_tratativa}</p>
+          {revisao.fontes_rag.length > 0 && (
+            <p className="muted">Fontes consultadas: {revisao.fontes_rag.join(", ")}</p>
+          )}
+        </>
+      )}
+
       <h3>Relatório</h3>
       <div className="report-links">
-        <button onClick={baixarPdf} disabled={gerandoPdf}>
-          {gerandoPdf ? "Gerando PDF..." : "Gerar relatório (PDF)"}
+        <button onClick={pdf.baixar} disabled={pdf.baixando}>
+          {pdf.baixando ? "Gerando PDF..." : "Gerar relatório (PDF)"}
         </button>
-        <button onClick={baixarJson} disabled={baixandoJson}>
-          {baixandoJson ? "Baixando JSON..." : "Baixar JSON"}
+        <button className="secondary" onClick={json.baixar} disabled={json.baixando}>
+          {json.baixando ? "Baixando JSON..." : "Baixar JSON"}
         </button>
       </div>
-      {erroPdf && <p className="alert alert--critical">{erroPdf}</p>}
-      {erroJson && <p className="alert alert--critical">{erroJson}</p>}
+      {pdf.erro && <p className="alert alert--critical">{pdf.erro}</p>}
+      {json.erro && <p className="alert alert--critical">{json.erro}</p>}
 
       <div className="actions">
-        <button onClick={onReiniciar}>Voltar à lista de lotes</button>
         <button className="secondary" onClick={onAjustar} disabled={processando}>
           {processando ? "Reabrindo ciclo..." : "Pedir ajuste"}
+        </button>
+        <button className="link" onClick={onReiniciar}>
+          Voltar à lista de lotes
         </button>
       </div>
       {processando && (

@@ -15,6 +15,8 @@ const REVISAO: Revisao = {
   cadeia_de_porques: [{ numero: 1, pergunta: "Por quê?", resposta: "Porque sim." }],
   causa_raiz: "Ausência de verificação de manutenção preventiva.",
   narrativa: "O agitador não foi verificado a tempo.",
+  recomendacao_tratativa: "Incluir a verificação no checklist de início de lote.",
+  fontes_rag: ["capa.md"],
   relatorio: {
     json: "/api/relatorios/42",
   },
@@ -27,6 +29,13 @@ describe("RevisaoRespostas", () => {
     expect(screen.getAllByText(/Maquina/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Por quê\?/)).toBeInTheDocument();
     expect(screen.getByText(REVISAO.causa_raiz)).toBeInTheDocument();
+  });
+
+  it("mostra a recomendação de tratativa e as fontes consultadas", () => {
+    render(<RevisaoRespostas revisao={REVISAO} onAjustar={() => {}} onReiniciar={() => {}} processando={false} />);
+
+    expect(screen.getByText(REVISAO.recomendacao_tratativa!)).toBeInTheDocument();
+    expect(screen.getByText("Fontes consultadas: capa.md")).toBeInTheDocument();
   });
 
   it("baixa o JSON ao clicar em Baixar JSON", async () => {

@@ -66,9 +66,9 @@ Request:
 | Guardrail | Onde | Protege contra |
 |---|---|---|
 | `CORS_ALLOWED_ORIGINS` restrito ao domínio do Vercel | `backend/main.py` | Um site em outro domínio fazendo requisições à API pelo navegador de alguém que tenha a aba aberta. Não afeta chamadas feitas fora de um navegador (n8n, curl, scripts), CORS é uma regra aplicada pelo navegador, não pelo servidor. |
-| `INTERNAL_API_KEY` (`X-API-Key`) | `backend/main.py::exigir_api_key` | Acesso não autenticado às rotas de lotes, investigações e resumo diário. Sem a chave correta, a requisição recebe HTTP 401 antes de tocar em qualquer lógica do agente. `relatorio.pdf` e `/reports` ficam de fora, propositalmente, para o link do e-mail continuar clicável. |
-| Limite de taxa (20 requisições por minuto por IP) | `backend/main.py::limitar_taxa` | Um único IP (por engano ou abuso) fazendo uso muito acima do esperado para até 2 operadores simultâneos. Acima do limite, a requisição recebe HTTP 429 sem chegar a chamar o LLM, protegendo o consumo de créditos dos provedores. |
-| Checkpointer e `eventos_log` em Postgres quando `DATABASE_URL` estiver definida | `graph.py`, `config.py` | Perda de estado (investigações em andamento, log estruturado) no ciclo de dormir e acordar do Render free tier. Sem isso, uma investigação em andamento se perderia toda vez que o serviço dormisse. |
+| `INTERNAL_API_KEY` (`X-API-Key`) | `backend/guardrails.py::exigir_api_key` | Acesso não autenticado às rotas de lotes, investigações, relatórios e resumo diário. Sem a chave correta, a requisição recebe HTTP 401 antes de tocar em qualquer lógica do agente. Apenas `relatorio.pdf` fica de fora, propositalmente, para o link do e-mail continuar clicável. |
+| Limite de taxa (20 requisições por minuto por IP) | `backend/guardrails.py::limitar_taxa` | Um único IP (por engano ou abuso) fazendo uso muito acima do esperado para até 2 operadores simultâneos. Acima do limite, a requisição recebe HTTP 429 sem chegar a chamar o LLM, protegendo o consumo de créditos dos provedores. |
+| Checkpointer e `eventos_log` em Postgres quando `DATABASE_URL` estiver definida | `graph.py`, `banco.py` | Perda de estado (investigações em andamento, log estruturado) no ciclo de dormir e acordar do Render free tier. Sem isso, uma investigação em andamento se perderia toda vez que o serviço dormisse. |
 
 ## 5. O que esses guardrails não cobrem
 

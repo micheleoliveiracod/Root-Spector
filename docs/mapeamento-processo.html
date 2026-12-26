@@ -238,7 +238,7 @@
       <div class="swatch"><span class="dot" style="background:var(--lane-op)"></span>Operador</div>
     </div>
   </div>
-  <p class="dek" style="margin: -14px 0 24px; font-size: 13px;">Os itens marcados com borda tracejada e a tarja "fase 2" são a recomendação de tratativa por RAG, planejada para a Fase 2 do curso e ainda não implementada.</p>
+  <p class="dek" style="margin: -14px 0 24px; font-size: 13px;">Os itens marcados com borda tracejada e a tarja "fase 2" são a recomendação de tratativa por RAG, acrescentada na Fase 2 do curso.</p>
 
   <div class="bpmn">
 
@@ -272,7 +272,7 @@
         </div>
         <div class="arrow"><svg width="30" height="16" viewBox="0 0 30 16"><path d="M0 8H26M20 2L26 8L20 14" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
         <div class="node" style="align-items:center;">
-          <div class="branch-note">ACCEPTABLE (score ≥ 80)</div>
+          <div class="branch-note">ACCEPTABLE (score ≥ 80) e LOW_RISK</div>
           <div class="evt end" style="margin-top:4px;">segue<br/>produção</div>
         </div>
       </div>
@@ -280,7 +280,7 @@
 
     <div class="lane-connector">
       <svg width="16" height="24" viewBox="0 0 16 24"><path d="M8 0V18M2 12L8 20L14 12" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      WARNING/CRITICAL (score &lt; 80) → vira NC de entrada
+      WARNING/CRITICAL (score &lt; 80) ou risco diferente de LOW_RISK → vira NC de entrada
     </div>
 
     <!-- LANE: Root-Spector -->
@@ -331,7 +331,7 @@
             </div>
 
             <div class="node">
-              <div class="task" style="width:100%; border-style:dashed;"><div class="t-tag">agêntico · retrieval · fase 2</div><div class="t-name">pre_busca_rag</div><div class="t-desc">busca por similaridade em <code>data/base_conhecimento/</code> a partir de <code>categoria_principal</code>; só levanta candidatos, não decide a tratativa</div></div>
+              <div class="task" style="width:100%; border-style:dashed;"><div class="t-tag">determinístico · retrieval · fase 2</div><div class="t-name">pre_busca_rag</div><div class="t-desc">busca por similaridade em <code>data/base_conhecimento/</code> a partir de <code>categoria_principal</code>; só levanta candidatos, não decide a tratativa</div></div>
             </div>
           </div>
 
@@ -359,7 +359,7 @@
         <div class="spacer w3"></div><div class="spacer w3"></div>
         <div class="node"><div class="task"><div class="t-tag">tarefa · humana</div><div class="t-name">Responde Ishikawa (6x) + 5 Porquês</div><div class="t-desc">via interface web (interrupt() + checkpointer), 11 respostas ao todo, cada uma molda a próxima pergunta</div></div></div>
         <div class="arrow"><svg width="30" height="16" viewBox="0 0 30 16"><path d="M0 8H26M20 2L26 8L20 14" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-        <div class="node"><div class="task" style="width:220px;"><div class="t-tag">tarefa · humana</div><div class="t-name">Recebe o relatório</div><div class="t-desc">causa raiz + Ishikawa + cadeia de porquês, em reports/. Na Fase 2 do curso, também traz a recomendação de tratativa e as fontes do RAG</div></div></div>
+        <div class="node"><div class="task" style="width:220px;"><div class="t-tag">tarefa · humana</div><div class="t-name">Recebe o relatório</div><div class="t-desc">causa raiz + Ishikawa + cadeia de porquês, com PDF sob demanda. Desde a Fase 2 do curso, também traz a recomendação de tratativa e as fontes do RAG</div></div></div>
         <div class="arrow"><svg width="30" height="16" viewBox="0 0 30 16"><path d="M0 8H26M20 2L26 8L20 14" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
         <div class="gateway-wrap">
           <div class="gateway"><span>?</span></div>

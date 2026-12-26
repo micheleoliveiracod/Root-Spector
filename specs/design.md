@@ -149,16 +149,19 @@ arrastar FastAPI junto.
 | Rota | Efeito |
 |---|---|
 | `GET /api/lotes` | Lista os lotes de `data/biotecpredict.db` com classificação calculada, destaque dos elegíveis e, para estes, os parâmetros de biosensor fora da faixa aceitável |
-| `POST /api/investigacoes/{batch_id}/iniciar` | Cria/retoma um `thread_id`, roda o grafo até o 1º `interrupt`, devolve a 1ª pergunta |
-| `POST /api/investigacoes/{thread_id}/responder` | `Command(resume=resposta)`, devolve a próxima pergunta ou sinaliza "pronto pra revisão"; ao concluir o ciclo (resposta ao 5º porquê), já grava o `Diagnostico` na tabela `relatorios` (via `root_cause_agent.reports`) |
+| `POST /api/investigacoes/{batch_id}/iniciar` | Cria/retoma um `thread_id`, roda o grafo até o 1º `interrupt`, devolve a 1ª pergunta. Com investigação em andamento, devolve a pergunta pendente; com ela concluída, devolve "pronto pra revisão", e só `ajustar` abre outro ciclo. 404 se o lote não existir ou não estiver concluído; 422 se não for elegível ou não tiver leituras |
+| `POST /api/investigacoes/{thread_id}/responder` | 400 se não iniciada; 429 após 5 rejeições seguidas. Após um 503, o reenvio substitui a resposta ainda não avaliada; se ela já estava registrada, é mantida e a API devolve um `aviso`. `Command(resume=resposta)`, devolve a próxima pergunta ou sinaliza "pronto pra revisão"; ao concluir o ciclo (resposta ao 5º porquê), já grava o `Diagnostico` na tabela `relatorios` (via `root_cause_agent.reports`) |
 | `GET /api/investigacoes/{thread_id}/revisao` | Devolve toda a cadeia (Ishikawa + 5 Porquês) + `causa_raiz` + recomendação de tratativa (Fase 2) + o link do relatório já gravado |
 | `GET /api/investigacoes/{thread_id}/relatorio.pdf` | Gera o PDF do relatório sob demanda, direto do checkpoint, nunca salvo em disco |
 | `POST /api/investigacoes/{thread_id}/ajustar` | Arquiva o ciclo atual em `ciclos_anteriores`, reinicia um novo ciclo completo pro mesmo `batch_id` |
 | `GET /api/relatorios/{relatorio_id}` | Devolve o relatório gravado na tabela `relatorios` pelo id (Fase 2) |
 | `GET /api/relatorios/resumo-diario` | Resumo diário de investigações concluídas, para o workflow n8n (Fase 2) |
 
-Só as duas rotas que efetivamente executam nós do grafo (`iniciar` e
-`responder`) podem levantar `FalhaLLMError`, ver seção abaixo.
+Só as rotas que executam nós do grafo (`iniciar`, `responder` e
+`ajustar`) podem levantar `FalhaLLMError`, ver seção abaixo. As três
+respondem 409 se o mesmo lote ainda estiver sendo processado por outra
+requisição (`investigacao.py::_execucao_exclusiva`), o que evita duas
+execuções simultâneas no mesmo `thread_id`.
 
 ## Validação da resposta do operador (duas camadas)
 
@@ -168,7 +171,8 @@ um `RespostaIshikawa`/`PorQue` definitivo, seguindo a mesma separação
 workflow/agente do resto do desenho (ver "Por que isso é um agente" acima).
 
 **Camada 1, rejeição determinística (dentro de `perguntar_operador`,
-tentativas ilimitadas).** Antes de qualquer coisa, `tools.py::validar_resposta_operador`
+limite de 5 rejeições por pergunta desde a Fase 2, ver
+`docs/GOVERNANCA.md`).** Antes de qualquer coisa, `tools.py::validar_resposta_operador`
 (uma função Python simples, **não** uma `@tool` vinculada ao LLM, checar
 vazio/espaço ou uma lista fixa de frases evasivas conhecidas não exige
 julgamento de modelo, então não há razão para pagar uma chamada de LLM por
@@ -211,8 +215,9 @@ que uma nova pergunta é formulada. Essa validação é reusada nas duas fases
 ## Tratamento de falha na chamada ao LLM
 
 **Decisão (2026-07-15, cadeia estendida em 2026-07-18):** antes de qualquer
-coisa chegar a virar um erro pro operador, `config.py::get_llm()` já tenta
-um **fallback em cadeia**: Gemini (`LLM_PROVIDER`/`LLM_MODEL`, o provedor
+coisa chegar a virar um erro pro operador, `llm.py::get_llm()` já tenta
+um **fallback em cadeia** (ordem original da Fase 1; a atual está em
+"Estado na Fase 2", abaixo): Gemini (`LLM_PROVIDER`/`LLM_MODEL`, o provedor
 oficial deste projeto, gratuito, usado em testes e prototipagem) → Groq
 (hospeda modelos open-source como Llama num chip próprio de inferência
 rápida, 2º provedor gratuito, usado nos mesmos testes) →
@@ -225,13 +230,16 @@ configurar `GROQ_API_KEY` (pra testar o agente com um 2º LLM de verdade,
 também gratuito) e/ou as chaves pagas extras (ex: para uma demonstração)
 ativa a resiliência automaticamente, sem mudar nenhum código de nó/grafo.
 
+Se o provedor principal estiver sem chave, `get_llm()` registra a falha em
+`eventos_log` e usa o próximo da cadeia.
+
 Só quando **todos os provedores configurados** falham (rede, rate limit, ou
 chave inválida/ausente em cada um deles) é que a exceção chega ao nó. Todo
 nó agêntico (`formular_pergunta_ishikawa`, `orquestrar_analise`,
 `formular_porque`, `avaliar_informatividade`, `gerar_causa_raiz`) envolve
-sua chamada ao LLM (`config.py::get_llm()`) num `try/except`, capturando
+sua chamada ao LLM (`llm.py::get_llm()`) num `try/except`, capturando
 essa falha. Ao capturar, o nó relança uma exceção própria do projeto,
-`FalhaLLMError` (definida em `nodes.py`), a partir da exceção original
+`FalhaLLMError` (definida em `erros.py`), a partir da exceção original
 (`raise FalhaLLMError(...) from exc`), assim `backend/main.py` só precisa
 tratar um tipo de exceção, independente de qual nó falhou, de qual provedor
 principal está configurado via `LLM_PROVIDER`, ou de quantos fallbacks
@@ -254,7 +262,7 @@ retry": o operador recarrega a página, refaz a mesma ação (reenviar a
 resposta daquela pergunta), e o LangGraph resume a execução do mesmo ponto,
 sem repetir perguntas já respondidas nem perder nada do estado.
 
-**Sem retry automático em loop:** se mesmo com o fallback (Gemini → Groq →
+**Sem retry automático em loop:** se mesmo com o fallback (Groq → Gemini →
 Anthropic → OpenAI) nenhum provedor configurado responder, a mensagem "Serviço
 de IA indisponível, recarregue a página." permanece na tela, não há
 nova tentativa automática em intervalo. O operador precisa aguardar os
@@ -281,8 +289,14 @@ root_cause_agent/
 │                #             categoria_principal, categorias_descartadas, cadeia_porques, numero_porque,
 │                #             pergunta_atual, tentativas_pergunta_atual, erro_informatividade,
 │                #             ciclos_anteriores, candidatos_rag, recomendacao_tratativa, diagnostico
-├── config.py    # .env, seleção de LLM (init_chat_model, cadeia de fallback), carga do YAML de regras,
-│                #  caminhos dos .db, logging estruturado (eventos_log)
+├── erros.py     # exceções do agente
+├── config.py    # .env, carga do YAML de regras, caminhos dos .db
+├── lotes.py     # leitura do banco do BiotecPredict, somente leitura
+├── avaliacao.py # classificação, métricas de sensor, elegibilidade
+├── banco.py     # acesso ao banco do agente (SQLite ou Postgres)
+├── observabilidade.py  # logging estruturado (eventos_log) e callback de chamadas ao LLM
+├── llm.py       # seleção de LLM (init_chat_model, cadeia de fallback)
+├── investigacao.py     # ciclo da investigação: iniciar, retomar, responder, ajustar
 ├── tools.py     # @tool consultar_leituras_biosensor(batch_id, data_inicio, data_fim) -- SELECT em sensor_readings;
 │                #  @tool consultar_recorrencia (Fase 2) -- varre a tabela relatorios por categoria/parâmetro
 ├── rag.py       # (Fase 2) chunking + embedding + InMemoryVectorStore sobre data/base_conhecimento/
@@ -296,8 +310,8 @@ root_cause_agent/
 └── main.py      # harness de teste: roda o grafo com respostas fornecidas em código, sem servidor
 
 backend/         # FastAPI -- depende de root_cause_agent, nunca o contrário
-└── main.py      # rotas de lotes/investigação/ajuste/relatório/resumo diário; guardrails
-                 #  de governança (rate limit, X-API-Key)
+├── guardrails.py  # limite de taxa, X-API-Key e CORS
+└── main.py      # rotas de lotes/investigação/ajuste/relatório/resumo diário
 
 frontend/        # React + TypeScript + Vite -- única tela, sem router/lib de estado
 ```
@@ -378,11 +392,11 @@ gerar_causa_raiz  [nó LLM: sintetiza categoria_principal + cadeia_porques + cat
 
 **Estado na Fase 2:** a partir de `orquestrar_analise`, o grafo passa a
 ter 2 ramos em paralelo, `formular_porque` (acima) e `pre_busca_rag`
-(busca semântica na base de conhecimento pela `categoria_principal`),
-convergindo em `recomendar_tratativa` (consulta `consultar_recorrencia`
-por decisão do LLM, sintetiza a recomendação) antes de `gerar_causa_raiz`
-concluir o `Diagnostico`. Ver `specs/fase02/design.md` § Grafo para o
-diagrama completo desse fan-out/join.
+(busca semântica na base de conhecimento pela `categoria_principal`).
+A busca grava `candidatos_rag` no estado; `recomendar_tratativa` roda depois
+de `gerar_causa_raiz`, lê esses candidatos, consulta `consultar_recorrencia`
+por decisão do LLM e completa o `Diagnostico`. Ver `specs/fase02/design.md` § Grafo para o
+diagrama completo.
 
 `AgentState.messages` (reducer `add_messages`) é a memória do sub-loop de
 tool-calling dentro de uma única pergunta (Ishikawa ou "por quê").
@@ -454,10 +468,9 @@ CREATE TABLE predictions (
 );
 ```
 
-1. **`data/biotecpredict.db`, nunca versionado, montado a partir de um
-   dataset curado de demonstração.** Colocado manualmente em `data/` (ver
-   `.gitignore`), quem for rodar este projeto precisa gerar ou colocar seu
-   próprio arquivo ali (ver README "Como executar"). A versão atual foi
+1. **`data/biotecpredict.db`, versionado desde a Fase 2, montado a partir de um
+   dataset curado de demonstração.** Outro banco do BiotecPredict pode ser
+   usado por `BIOTECPREDICT_DB_PATH`. A versão atual foi
    montada a partir de `data/simulacao_causa_raiz/csv/`, 15 lotes (5
    "ideais"/aprovados + 10 com um desvio de causa física única cada, ex.:
    contaminação do meio de cultura, bomba dosadora de pH com defeito,
@@ -469,12 +482,10 @@ CREATE TABLE predictions (
    **não são inventados**: vêm de rodar o `ComplianceService`/`MLModel`
    reais e inalterados do BiotecPredict sobre esses dados (validado em
    2026-07-19, valores documentados no README daquela pasta). Resultado:
-   só 2 dos 15 lotes (`WARNING`) ficam elegíveis para investigação, os
-   outros 8 lotes com desvio pontuam `ACCEPTABLE` no score real do
-   BiotecPredict mesmo tendo uma causa física conhecida, o que é o
-   comportamento correto do classificador, não uma falha do dataset. A
-   tabela `predictions` existe no schema mas não é populada nem
-   consultada. Um gabarito de teste (causa raiz esperada por lote
+   os 10 lotes com desvio (606 a 615) são elegíveis. Só 2 deles ficam
+   `WARNING`; os outros 8 pontuam `ACCEPTABLE`, mas têm `risk_prediction`
+   `MEDIUM_RISK`. A tabela `predictions`, de uma versão antiga do
+   BiotecPredict, não existe no banco atual nem é consultada. Um gabarito de teste (causa raiz esperada por lote
    elegível, com respostas sugeridas pras 11
    perguntas) fica em `docs/demo/gabarito-testes.md`.
 2. **`tests/fixtures/biotecpredict_teste.db`, fixture sintética, só para
@@ -484,7 +495,7 @@ CREATE TABLE predictions (
    por `tests/`, nunca pela aplicação em execução. Arquivo estático,
    versionado (não há mais um script gerador no projeto, a fixture já
    está pronta e não precisa ser regenerada). Isso separa claramente "dado
-   real de demonstração" (não versionado, variável) de "dado de teste"
+   real de demonstração" (`data/biotecpredict.db`) de "dado de teste"
    (versionado, determinístico, pequeno).
 3. **Regras/limiares, três grupos, todos citados em `config/regras_bioprocesso.yaml`.**
    (a) os thresholds de classificação do `compliance_score`
@@ -502,9 +513,8 @@ CREATE TABLE predictions (
    (adaptando ao contexto da NC, não repetindo literalmente).
 4. **Entrada = consulta SQL + cálculo determinístico.** `preparar_contexto`
    faz `SELECT * FROM batches WHERE status='COMPLETED' AND
-   compliance_score IS NOT NULL`, aplica os thresholds de
-   `config/regras_bioprocesso.yaml` pra calcular a `classification`, filtra
-   para `WARNING`/`CRITICAL`; para o lote escolhido pelo operador, calcula
+   compliance_score IS NOT NULL` e aplica os thresholds de
+   `config/regras_bioprocesso.yaml` pra calcular a `classification`; para o lote escolhido pelo operador, calcula
    `sensor_metrics` (média/min/max por parâmetro a partir de
    `sensor_readings`, replicando `get_sensor_metrics()`) e compara contra
    as faixas do YAML pra apontar `parametros_fora_da_faixa`, só então
@@ -528,7 +538,7 @@ tal. A troca de domínio (agro → biotec, ver histórico em
 
 ## Camada de LLM plugável
 
-`config.py::get_llm()` lê `LLM_PROVIDER` (default `groq`, Fase 2) e
+`llm.py::get_llm()` lê `LLM_PROVIDER` (default `groq`, Fase 2) e
 `LLM_MODEL` (default `openai/gpt-oss-120b`, Fase 2) do `.env`, e usa
 `langchain.chat_models.init_chat_model(model, model_provider=provider)`.
 Trocar de LLM = mudar as duas variáveis + instalar o pacote de integração

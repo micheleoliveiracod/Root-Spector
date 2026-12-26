@@ -43,8 +43,8 @@ a platform that scores bioprocess batches from biosensor data
 1. The operator opens the web app, sees the batches ranked by risk, and
    picks an eligible batch to investigate.
 2. The system deterministically identifies which biosensor parameters
-   are out of range, comparing the batch's average readings against the
-   configured process rules.
+   are out of range, comparing the batch's minimum and maximum readings
+   against the configured process rules.
 3. The agent then runs two quality tools, in sequence, together with
    the operator:
    - **Ishikawa (fishbone) diagram:** 6 context questions, one per
@@ -55,7 +55,7 @@ a platform that scores bioprocess batches from biosensor data
 4. In parallel with the 5 Whys, a RAG search runs over a curated
    knowledge base, and the agent then recommends corrective and
    preventive actions.
-5. A report is generated (JSON, plus a PDF on demand). The operator
+5. A report is stored in the database (JSON, plus a PDF on demand). The operator
    reviews the full chain and can request adjustments, which opens a
    new cycle while keeping the previous one for audit.
 
@@ -98,8 +98,8 @@ python -m venv .venv
 pip install -e ".[dev]"
 cp .env.example .env         # set the API key of your chosen LLM provider
 
-# 2. Data: place a biotecpredict.db file (exported from BiotecPredict,
-#    schema in specs/design.md) at data/biotecpredict.db.
+# 2. Data: data/biotecpredict.db (synthetic) is already in the repository.
+#    To use another BiotecPredict database, set BIOTECPREDICT_DB_PATH in .env.
 
 # 3. Start the API
 uvicorn backend.main:app --reload
@@ -225,7 +225,7 @@ BiotecPredict).
 Ao abrir a aplicação, o operador vê a lista de lotes já classificada por
 risco e escolhe um lote elegível para investigar. O agente identifica
 deterministicamente qual ou quais parâmetros de biosensor estão fora da
-faixa (comparando a média das leituras do lote contra
+faixa (comparando o mínimo e o máximo das leituras do lote contra
 `config/regras_bioprocesso.yaml`) e então **facilita duas ferramentas de
 qualidade em sequência com o operador**: primeiro um **diagrama de
 Ishikawa** (6 perguntas de contexto, Método, Máquina, Material, Mão de
@@ -267,8 +267,8 @@ estado do agente, não como um mecanismo de regras que dispensaria o LLM.
 
 - **Backend:** Python, LangGraph (motor do agente) e FastAPI (API).
 - **Frontend:** React e TypeScript (Vite), uma única tela.
-- **Dados de entrada:** `data/biotecpredict.db`, um arquivo SQLite (não
-  versionado, ver "Como executar").
+- **Dados de entrada:** `data/biotecpredict.db`, um arquivo SQLite com dados
+  sintéticos, versionado desde a Fase 2.
 
 ### Fluxo com LangGraph
 
@@ -296,7 +296,7 @@ orquestrar_analise   [nó LLM: identifica categoria_principal + categorias_desca
    ↓
 gerar_causa_raiz   [Diagnostico: Ishikawa + cadeia de 5 porquês + causa raiz]
    ↓
-reports.py          [gera relatório JSON]
+reports.py          [grava o relatório na tabela relatorios]
    ↓
 Revisão pelo operador → link do relatório já disponível | pedir ajuste (reabre ciclo)
 ```
@@ -328,10 +328,9 @@ python -m venv .venv
 pip install -e ".[dev]"
 cp .env.example .env         # preencher a chave de API do provedor de LLM escolhido
 
-# 2. Dados: colocar um arquivo biotecpredict.db (exportado do BiotecPredict,
-#    schema em specs/design.md) em data/biotecpredict.db.
-#    Os testes automatizados usam tests/fixtures/biotecpredict_teste.db
-#    (fixture estática já incluída no repositório), nunca este arquivo real.
+# 2. Dados: data/biotecpredict.db já vem no repositório (sintético).
+#    Para usar outro banco do BiotecPredict, definir BIOTECPREDICT_DB_PATH no .env.
+#    Os testes usam tests/fixtures/biotecpredict_teste.db, nunca este arquivo.
 
 # 3. Subir a API
 uvicorn backend.main:app --reload
@@ -347,16 +346,31 @@ inicial já lista os lotes de `data/biotecpredict.db` com sua
 classificação. `LANGSMITH_TRACING` é opcional (Fase 2, observabilidade),
 ver `docs/OBSERVABILIDADE.md`.
 
+**Com Docker**, a partir de `deploy/` e com o `.env` preenchido na raiz:
+
+```bash
+docker compose up -d --build
+```
+
+Aplicação em `http://localhost:5173` e API em `http://localhost:8010`. O
+compose sempre usa os bancos locais de `data/`, mesmo que o `.env` tenha
+`DATABASE_URL`. Para usar outro banco do BiotecPredict, coloque o arquivo em
+`data/` e defina `BIOTECPREDICT_DB_PATH=data/arquivo.db` no `.env`. Fora do Docker, deixe `DATABASE_URL` vazia para não gravar
+no banco de produção.
+
+**Testes:** `pytest` (153), `npm run test` em `frontend/` (21) e
+`npx playwright test` em `tests/e2e/` (2).
+
 ### Exemplo de entrada (formato)
 
 Linha da tabela `batches` que dispara a investigação (schema real do
-BiotecPredict; lote 11 do dataset de demonstração atual, ver "Estratégia
+BiotecPredict; lote 611 do dataset de demonstração atual, ver "Estratégia
 de dados" em `specs/design.md`):
 
 ```json
 {
-  "id": 11,
-  "upload_date": "2026-07-05T08:00:00",
+  "id": 611,
+  "upload_date": "2026-07-31T06:00:00+00:00",
   "status": "COMPLETED",
   "compliance_score": 71.32,
   "risk_prediction": "MEDIUM_RISK"
@@ -405,7 +419,7 @@ revisa e pode pedir ajuste, roteiro completo em
 ### Cenário de risco: falha de todos os provedores de LLM
 
 Nem sempre a chamada ao LLM tem sucesso. A cadeia de fallback configurada
-em `config.py` tenta, em ordem, Groq, Gemini, Anthropic e OpenAI; se um
+em `llm.py` tenta, em ordem, Groq, Gemini, Anthropic e OpenAI; se um
 provedor falhar (limite de cota, erro de rede, chave inválida), o próximo
 da lista assume automaticamente a mesma chamada, sem intervenção do
 operador. O cenário de risco documentado é o caso em que todos os
@@ -421,11 +435,12 @@ agente único, não multiagente.
 
 ### Exemplo de saída (formato)
 
-Salvo em `reports/11_20260719T000000.json`:
+Gravado em JSON na tabela `relatorios` e disponível em
+`GET /api/relatorios/{relatorio_id}` (trecho simplificado):
 
 ```json
 {
-  "batch_id": 11,
+  "batch_id": 611,
   "categoria_principal": {
     "categoria": "Máquina",
     "justificativa": "Setpoint do inversor de frequência do agitador abaixo do padrão, coincide com a queda de agitator_speed e dissolved_oxygen"
@@ -491,9 +506,9 @@ JSON).
   reportado) em `ciclos_anteriores` (auditoria) e reabre um novo ciclo.
 - **LLM plugável:** provedor e modelo escolhidos via variável de ambiente
   (`LLM_PROVIDER`/`LLM_MODEL`) usando `init_chat_model` do LangChain,
-  com Google Gemini (gratuito) como padrão nesta entrega.
+  com Google Gemini como padrão na Fase 1 e Groq desde a Fase 2.
 - **Entrada via SQLite, schema real do BiotecPredict.**
-  `data/biotecpredict.db` (nunca versionado) é montado a partir de um
+  `data/biotecpredict.db` é montado a partir de um
   dataset curado de demonstração, versionado em
   `data/simulacao_causa_raiz/` (15 lotes: 5 ideais mais 10 com um desvio
   de causa física única cada). Os valores de sensor são desenhados
@@ -577,7 +592,7 @@ sequencial, o teste travaria por timeout.
 orquestrar_analise
    ├──> formular_porque (loop 5 Porquês, com o operador)
    └──> pre_busca_rag (busca na base de conhecimento, roda em paralelo)
-   ambos convergem em ──> recomendar_tratativa
+gerar_causa_raiz ──> recomendar_tratativa (lê do estado os candidatos do RAG)
 ```
 
 ### Tool nova: `consultar_recorrencia`
@@ -585,7 +600,7 @@ orquestrar_analise
 Segunda ferramenta do agente, decidida pelo LLM (não uma automação por
 agenda): verifica se a não conformidade atual já ocorreu antes,
 comparando categoria principal e parâmetros fora da faixa contra
-investigações anteriores (`reports/*.json`). O resultado entra no
+investigações anteriores (tabela `relatorios`). O resultado entra no
 relatório de forma estruturada (`Diagnostico.casos_semelhantes`), não só
 em texto solto.
 
@@ -602,7 +617,7 @@ estruturais que já existiam desde a Fase 1, em `docs/GOVERNANCA.md`.
 ### Observabilidade
 
 Dois sinais correlacionados: logging estruturado (JSON) por nó do grafo
-executado (`config.py`/`graph.py`), persistido também numa tabela
+executado (`observabilidade.py`/`graph.py`), persistido também numa tabela
 `eventos_log` (SQLite local, `data/observabilidade.db`, por padrão;
 Postgres, a mesma instância do checkpointer, quando `DATABASE_URL`
 estiver definida, consultável direto por uma ferramenta de BI), e trace
@@ -632,13 +647,13 @@ dados reais coletados via `gh api`. Em
 ### Relatório em PDF, gerado sob demanda
 
 O JSON é salvo automaticamente ao fim de cada investigação
-(`reports/*.json`, usado inclusive por `consultar_recorrencia`). O
+na tabela `relatorios` (usada inclusive por `consultar_recorrencia`). O
 relatório para leitura humana é um PDF gerado na hora, ao clicar em
 "Gerar relatório" na tela de revisão, nunca persistido em disco.
 
 ### Low-code: resumo diário por e-mail (n8n)
 
-Endpoint `GET /api/relatorios/resumo-diario` varre `reports/*.json` do dia
+Endpoint `GET /api/relatorios/resumo-diario` consulta a tabela `relatorios` do dia
 pedido (padrão: o dia anterior) e devolve, por investigação, classificação,
 risco, categoria principal, causa raiz, recorrência e recomendação de
 tratativa, mais o link do relatório em PDF sob demanda. Agrega também a
@@ -677,6 +692,34 @@ em `specs/gitflow.md`). Lista completa, com status de cada branch/PR, em
 aqui: responsividade do frontend para celular e tablet (issue #99) e
 persistência dos embeddings do RAG em Postgres, pra não recalcular a base
 de conhecimento a cada início do agente (issue #98).
+
+### Melhorias de estabilidade e uso (v8.2)
+
+Sem mudar o fluxo, a arquitetura nem as regras de negócio das duas fases:
+
+- **Trilha de auditoria:** abrir de novo um lote concluído leva à revisão;
+  um novo ciclo só começa por "Pedir ajuste".
+- **Retomada após falha:** o operador pode corrigir a resposta que não chegou
+  a ser avaliada, e é avisado quando a anterior foi mantida.
+- **Concorrência:** cada lote aceita uma execução por vez (HTTP 409).
+- **Fallback de LLM:** funciona também quando o provedor principal está sem
+  chave.
+- **Lista de lotes:** um lote sem predição de risco aparece como "Sem
+  predição", não como aceitável, e leituras nulas não interrompem a lista.
+- **Tela de revisão:** mostra a recomendação de tratativa e suas fontes.
+- **Código:** `config.py`, `nodes.py` e `backend/main.py` divididos em módulos
+  com uma responsabilidade cada, ver `specs/structure.md`.
+
+---
+
+## Projeto de estudo
+
+Projeto do curso IA para DEVs (SCTEC e SENAI), com dados sintéticos. As evidências do desenvolvimento registram o momento em que foram escritas; o funcionamento atual está nos demais documentos.
+
+- `docs/prompts.md`, prompts e decisões
+- `docs/gitflow.md` e `specs/fase02/gitflow.md`, planejamento das duas fases
+- `docs/fase02/`, evidências de QA, DevOps e low-code
+- `docs/demo/` e `docs/apresentacao.html`, demonstração e slides
 
 ---
 
@@ -724,7 +767,7 @@ Dedico este projeto aos colegas de trabalho especiais que tive, e que me ensinar
 - GitHub: [@micheleoliveiracod](https://github.com/micheleoliveiracod)
 - Email: [data.analystmlso@gmail.com](mailto:data.analystmlso@gmail.com)
 
-**Última atualização:** 29 de agosto de 2026
+**Última atualização:** 26 de dezembro de 2026
 
 ---
 

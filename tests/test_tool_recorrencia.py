@@ -29,9 +29,9 @@ REPORTS_TESTE = Path(__file__).parent / "fixtures" / "reports_teste"
 
 @pytest.fixture(autouse=True)
 def usar_reports_de_fixture(monkeypatch, tmp_path):
-    from root_cause_agent import reports
+    from root_cause_agent import config, reports
 
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", tmp_path / "relatorios_de_fixture.db")
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", tmp_path / "relatorios_de_fixture.db")
     for caminho in sorted(REPORTS_TESTE.glob("*.json")):
         diagnostico = Diagnostico.model_validate_json(caminho.read_text(encoding="utf-8"))
         reports.salvar_relatorio(diagnostico)
@@ -116,9 +116,9 @@ def test_tool_nao_expoe_parametros_ao_llm():
 
 
 def test_sem_banco_de_relatorios_nao_lanca_excecao(tmp_path, monkeypatch):
-    from root_cause_agent import reports
+    from root_cause_agent import config
 
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", tmp_path / "banco_inexistente.db")
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", tmp_path / "banco_inexistente.db")
     estado = _estado(999, "Maquina", ["agitator_speed"])
     assert buscar_casos_semelhantes(estado) == []
 
