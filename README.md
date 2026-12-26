@@ -670,7 +670,7 @@ Send Email) foi construído manualmente na interface do n8n, consumindo o
 endpoint acima. Instruções de construção, passo a passo, em
 `docs/fase02/low-code/construcao-workflow-n8n.md`.
 
-### Planejado, ainda não implementado
+### Implementado e desativado
 
 - **Nenhum item de escopo do PDF ficou pendente.** O deploy em produção
   (Render, Vercel e Azure), fora do escopo avaliado do PDF mas executado
@@ -756,8 +756,6 @@ Projeto do curso IA para DEVs (SCTEC e SENAI), com dados sintéticos. As evidên
 
 - **SCTEC e SENAI:** Programa de IA para DEVs
 - **Comunidade Open Source:** ferramentas e bibliotecas utilizadas
-
-Dedico este projeto aos colegas de trabalho especiais que tive, e que me ensinaram sobre Qualidade e Excelência Operacional.
 
 ---
 
