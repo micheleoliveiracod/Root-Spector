@@ -370,7 +370,7 @@ de dados" em `specs/design.md`):
 ```json
 {
   "id": 611,
-  "upload_date": "2026-07-30T08:00:00+00:00",
+  "upload_date": "2026-07-31T06:00:00+00:00",
   "status": "COMPLETED",
   "compliance_score": 71.32,
   "risk_prediction": "MEDIUM_RISK"
