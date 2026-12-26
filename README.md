@@ -693,7 +693,7 @@ aqui: responsividade do frontend para celular e tablet (issue #99) e
 persistência dos embeddings do RAG em Postgres, pra não recalcular a base
 de conhecimento a cada início do agente (issue #98).
 
-### Melhorias de estabilidade e uso (v7.1)
+### Melhorias de estabilidade e uso (v8.2)
 
 Sem mudar o fluxo, a arquitetura nem as regras de negócio das duas fases:
 
