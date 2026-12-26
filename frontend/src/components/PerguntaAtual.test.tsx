@@ -56,6 +56,20 @@ describe("PerguntaAtual", () => {
     expect(onResponder).toHaveBeenCalledWith("Não, estava atrasada.");
   });
 
+  it("preserva o texto se o envio falhar e limpa quando chega outra pergunta", () => {
+    const props = { onResponder: vi.fn(), processando: false };
+    const { rerender } = render(<PerguntaAtual pergunta={PERGUNTA} {...props} />);
+    const campo = screen.getByLabelText("Resposta");
+    fireEvent.change(campo, { target: { value: "Não, estava atrasada." } });
+    fireEvent.click(screen.getByRole("button", { name: "Responder" }));
+
+    rerender(<PerguntaAtual pergunta={PERGUNTA} {...props} />);
+    expect(campo).toHaveValue("Não, estava atrasada.");
+
+    rerender(<PerguntaAtual pergunta={{ ...PERGUNTA, indice: 3 }} {...props} />);
+    expect(campo).toHaveValue("");
+  });
+
   it("não envia resposta vazia", () => {
     const onResponder = vi.fn();
     render(<PerguntaAtual pergunta={PERGUNTA} onResponder={onResponder} processando={false} />);
@@ -70,6 +84,13 @@ describe("PerguntaAtual", () => {
     render(<PerguntaAtual pergunta={comErro} onResponder={() => {}} processando={false} />);
 
     expect(screen.getByText("Este tipo de resposta não é aceito.")).toBeInTheDocument();
+  });
+
+  it("avisa quando a resposta reenviada após uma falha não foi usada", () => {
+    const comAviso: Pergunta = { ...PERGUNTA, aviso: "Sua resposta anterior foi mantida." };
+    render(<PerguntaAtual pergunta={comAviso} onResponder={() => {}} processando={false} />);
+
+    expect(screen.getByText("Sua resposta anterior foi mantida.")).toBeInTheDocument();
   });
 
   it("mostra em qual categoria do Ishikawa o operador está", () => {

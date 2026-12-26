@@ -1,16 +1,14 @@
 import { useState } from "react";
 
 import * as api from "./api";
-import type { Lote, Pergunta, Revisao } from "./api";
+import type { Lote, Pergunta, Revisao, StatusRevisao } from "./api";
 import { ListaLotes } from "./components/ListaLotes";
 import { PerguntaAtual } from "./components/PerguntaAtual";
 import { RevisaoRespostas } from "./components/RevisaoRespostas";
 
 type Tela = "lista" | "pergunta" | "revisao";
 
-// VITE_MODO_DEMO (build-time, ver docs/deploy-producao.md): liga o aviso
-// abaixo só na instância pública de demonstração, nunca em desenvolvimento
-// local nem no Docker Compose, onde o projeto completo já está disponível.
+// Aviso exibido somente na instância pública de demonstração.
 const MODO_DEMO = import.meta.env.VITE_MODO_DEMO === "true";
 
 export default function App() {
@@ -21,14 +19,11 @@ export default function App() {
   const [erro, setErro] = useState<string | null>(null);
   const [processando, setProcessando] = useState(false);
 
-  async function escolherLote(lote: Lote) {
+  async function executar(acao: () => Promise<void>) {
     setErro(null);
     setProcessando(true);
     try {
-      const p = await api.iniciarInvestigacao(lote.batch_id);
-      setThreadId(p.thread_id);
-      setPergunta(p);
-      setTela("pergunta");
+      await acao();
     } catch (e) {
       setErro((e as Error).message);
     } finally {
@@ -36,41 +31,29 @@ export default function App() {
     }
   }
 
-  async function enviarResposta(resposta: string) {
-    if (!threadId) return;
-    setErro(null);
-    setProcessando(true);
-    try {
-      const resultado = await api.responder(threadId, resposta);
-      if ("status" in resultado && resultado.status === "pronto_para_revisao") {
-        const r = await api.buscarRevisao(threadId);
-        setRevisao(r);
-        setTela("revisao");
-      } else {
-        setPergunta(resultado as Pergunta);
-      }
-    } catch (e) {
-      setErro((e as Error).message);
-    } finally {
-      setProcessando(false);
+  async function avancar(resultado: Pergunta | StatusRevisao) {
+    setThreadId(resultado.thread_id);
+    if ("status" in resultado) {
+      setRevisao(await api.buscarRevisao(resultado.thread_id));
+      setTela("revisao");
+    } else {
+      setPergunta(resultado);
+      setTela("pergunta");
     }
   }
 
-  async function pedirAjuste() {
-    if (!threadId) return;
-    setErro(null);
-    setProcessando(true);
-    try {
-      const p = await api.ajustar(threadId);
-      setPergunta(p);
-      setRevisao(null);
-      setTela("pergunta");
-    } catch (e) {
-      setErro((e as Error).message);
-    } finally {
-      setProcessando(false);
-    }
-  }
+  const escolherLote = (lote: Lote) =>
+    executar(async () => avancar(await api.iniciarInvestigacao(lote.batch_id)));
+
+  const enviarResposta = (resposta: string) =>
+    executar(async () => {
+      if (threadId) await avancar(await api.responder(threadId, resposta));
+    });
+
+  const pedirAjuste = () =>
+    executar(async () => {
+      if (threadId) await avancar(await api.ajustar(threadId));
+    });
 
   function reiniciar() {
     setTela("lista");
