@@ -1,4 +1,4 @@
-"""Schemas Pydantic do agente. Ver specs/design.md para o desenho completo."""
+"""Schemas Pydantic do agente."""
 
 from __future__ import annotations
 
@@ -24,9 +24,7 @@ __all__ = [
 
 
 class Classification(StrEnum):
-    """Derivada de compliance_score em preparar_contexto -- não é uma
-    coluna do banco (o BiotecPredict a calcula sob demanda na API), ver
-    ComplianceService._classify_score()."""
+    """Classificação derivada do compliance_score."""
 
     ACCEPTABLE = "ACCEPTABLE"
     WARNING = "WARNING"
@@ -34,8 +32,7 @@ class Classification(StrEnum):
 
 
 class RiskPrediction(StrEnum):
-    """Persistida em batches.risk_prediction -- saída do modelo de ML do
-    BiotecPredict, sinal independente de compliance_score."""
+    """Risco previsto pelo BiotecPredict, independente do score."""
 
     LOW_RISK = "LOW_RISK"
     MEDIUM_RISK = "MEDIUM_RISK"
@@ -43,8 +40,7 @@ class RiskPrediction(StrEnum):
 
 
 class MetricaSensor(BaseModel):
-    """Estatísticas agregadas de um parâmetro de biosensor para o lote,
-    replicando get_sensor_metrics() do BiotecPredict."""
+    """Estatísticas de um parâmetro de biosensor no lote."""
 
     parametro: str
     media: float
@@ -55,30 +51,20 @@ class MetricaSensor(BaseModel):
 
 
 class NaoConformidade(BaseModel):
-    """Entrada validada do agente: uma linha de `batches` (schema real do
-    BiotecPredict) mais o contexto calculado deterministicamente em
-    preparar_contexto."""
+    """Entrada do agente. O risco é nulo quando a predição falhou no upload."""
 
     batch_id: int
     upload_date: datetime
     compliance_score: float
     classification: Classification
-    risk_prediction: RiskPrediction
+    risk_prediction: RiskPrediction | None
     sensor_metrics: dict[str, MetricaSensor]
     parametros_fora_da_faixa: list[str]
 
 
 class RespostaIshikawa(BaseModel):
-    """Uma iteração do mapeamento Ishikawa (Fase 1).
-
-    `tentativas` guarda todas as respostas que passaram na validação
-    determinística (Camada 1, ver avaliar_informatividade em
-    specs/design.md), na ordem dada -- normalmente 1 item, 2 quando a
-    1ª tentativa foi julgada não informativa e o operador teve uma
-    segunda chance. `resposta` espelha a última tentativa (a aceita como
-    final), para código que só lê esse campo. `informativa` é False
-    apenas quando as 2 tentativas foram julgadas não informativas e a
-    investigação seguiu mesmo assim."""
+    """Resposta de uma categoria. `resposta` é a última de `tentativas`;
+    `informativa` só é falso quando todas foram julgadas não informativas."""
 
     categoria: str
     pergunta: str
@@ -89,10 +75,7 @@ class RespostaIshikawa(BaseModel):
 
 
 class PorQue(BaseModel):
-    """Uma iteração do método 5 Porquês (Fase 2), ancorada em
-    categoria_principal. Ver RespostaIshikawa para o significado de
-    `tentativas`/`informativa` -- mesma regra de validação em duas
-    camadas, reusada nas duas fases."""
+    """Uma iteração dos 5 Porquês, com as mesmas regras de RespostaIshikawa."""
 
     numero: int = Field(ge=1, le=5)
     pergunta: str
@@ -116,9 +99,7 @@ class CategoriaDescartada(BaseModel):
 
 
 class CicloAnterior(BaseModel):
-    """Um ciclo de investigação anterior, arquivado quando o operador pede
-    ajuste -- preservado para auditoria, nunca sobrescrito (a mudança de
-    respostas entre ciclos pode ser relevante)."""
+    """Ciclo arquivado para auditoria quando o operador pede ajuste."""
 
     numero_ciclo: int
     respostas_ishikawa: list[RespostaIshikawa]
@@ -130,24 +111,14 @@ class CicloAnterior(BaseModel):
 
 
 class CandidatoRAG(BaseModel):
-    """Um chunk recuperado da base de conhecimento curada
-    (data/base_conhecimento/) por pre_busca_rag, via busca por similaridade
-    semântica (root_cause_agent/rag.py). `fonte` é o nome do arquivo de
-    origem, usado tanto para montar o contexto do LLM em
-    recomendar_tratativa quanto para popular Diagnostico.fontes_rag
-    (rastreabilidade)."""
+    """Trecho recuperado da base de conhecimento e seu arquivo de origem."""
 
     texto: str
     fonte: str
 
 
 class CasoSemelhante(BaseModel):
-    """Um caso anterior semelhante ao lote em investigação -- mesma
-    categoria Ishikawa principal e ao menos 1 parâmetro de biosensor fora
-    da faixa em comum, recuperado de reports/*.json pela tool
-    `consultar_recorrencia` (root_cause_agent/tools.py). Populado por
-    recomendar_tratativa só quando o LLM decide chamar a tool (ver
-    specs/fase02/design.md § Tool `consultar_recorrencia`)."""
+    """Investigação anterior com a mesma categoria e parâmetro em comum."""
 
     batch_id: int
     categoria_principal: str
@@ -156,9 +127,7 @@ class CasoSemelhante(BaseModel):
 
 
 class Diagnostico(BaseModel):
-    """Saída estruturada final -- o que gerar_causa_raiz produz e
-    recomendar_tratativa complementa, validada e salva (JSON + HTML) em
-    reports/."""
+    """Resultado final da investigação."""
 
     nc: NaoConformidade
     respostas_ishikawa: list[RespostaIshikawa]
@@ -168,14 +137,7 @@ class Diagnostico(BaseModel):
     causa_raiz: str
     narrativa: str
     ciclos_anteriores: list[CicloAnterior] = Field(default_factory=list)
-    # Fase 2 -- RAG (specs/fase02/design.md § RAG). recomendacao_tratativa
-    # é None só nos ciclos anteriores serializados antes desta feature
-    # existir (compatibilidade de leitura de reports/*.json antigos);
-    # sempre preenchida a partir daqui em diante.
     recomendacao_tratativa: str | None = None
     fontes_rag: list[str] = Field(default_factory=list)
-    # Fase 2 -- tool `consultar_recorrencia` (specs/fase02/design.md § Tool
-    # `consultar_recorrencia`). Lista vazia = primeiro caso (ou a tool não
-    # foi chamada pelo LLM); preenchida = recorrência rastreável.
     casos_semelhantes: list[CasoSemelhante] = Field(default_factory=list)
     gerado_em: datetime

@@ -29,7 +29,7 @@ dependencies = [
     # funciona igual em desenvolvimento local, CI e no deploy.
     "xhtml2pdf>=0.2.17",
     # Checkpointer condicional (graph.py::_criar_checkpointer), log
-    # estruturado em banco (config.py::_HandlerBancoDeDados) e persistência
+    # estruturado em banco (observabilidade.py::HandlerBancoDeDados) e persistência
     # dos embeddings do RAG (root_cause_agent/rag.py::_vector_store_postgres)
     # usam Postgres só quando DATABASE_URL estiver definida (deploy, Azure
     # Database for PostgreSQL); em dev/CI, sem essa variável, o SQLite

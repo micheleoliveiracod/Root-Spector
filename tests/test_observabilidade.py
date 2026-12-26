@@ -2,7 +2,7 @@
 (JSON) em stdout, 1 registro por nó do grafo executado, com thread_id,
 batch_id, nome do nó e duração. Sinal 2 (LANGSMITH_TRACING) não tem
 código próprio para testar -- é lido diretamente pelo langsmith a partir
-do ambiente, documentado em .env.example e docs/fase02/observabilidade/.
+do ambiente, documentado em .env.example e docs/OBSERVABILIDADE.md.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import logging
 
 import pytest
 
-from root_cause_agent import config
+from root_cause_agent import config, observabilidade
 from root_cause_agent.main import rodar_investigacao_com_respostas
 
 RESPOSTAS = [f"resposta {i}" for i in range(11)]
@@ -26,7 +26,7 @@ def logger_limpo():
     depois que o capsys já substituiu sys.stdout (ou seja, dentro do
     teste, não antes). Remove qualquer handler herdado de um teste
     anterior e restaura o estado original ao final."""
-    logger = logging.getLogger(config.NOME_LOGGER)
+    logger = logging.getLogger(observabilidade.NOME_LOGGER)
     handlers_originais = list(logger.handlers)
     nivel_original = logger.level
     logger.handlers.clear()
@@ -37,8 +37,8 @@ def logger_limpo():
 
 
 def test_configurar_logging_emite_json_estruturado_por_no(logger_limpo, capsys):
-    config.configurar_logging()
-    config.log_no_executado("preparar_contexto", "thread-123", 511, 0.042)
+    observabilidade.configurar_logging()
+    observabilidade.log_no_executado("preparar_contexto", "thread-123", 511, 0.042)
 
     saida = capsys.readouterr().out.strip()
     registro = json.loads(saida)
@@ -56,13 +56,13 @@ def test_configurar_logging_e_idempotente(logger_limpo):
     handlers podem estar presentes no logger (ex. o plugin de logging do
     pytest), então a checagem é pelo tipo do handler, não pela contagem
     total."""
-    config.configurar_logging()
-    config.configurar_logging()
+    observabilidade.configurar_logging()
+    observabilidade.configurar_logging()
     handlers_stdout = [
-        h for h in logger_limpo.handlers if isinstance(h.formatter, config._FormatadorJSON)
+        h for h in logger_limpo.handlers if isinstance(h.formatter, observabilidade.FormatadorJSON)
     ]
     handlers_banco = [
-        h for h in logger_limpo.handlers if isinstance(h, config._HandlerBancoDeDados)
+        h for h in logger_limpo.handlers if isinstance(h, observabilidade.HandlerBancoDeDados)
     ]
     assert len(handlers_stdout) == 1
     assert len(handlers_banco) == 1
@@ -76,8 +76,8 @@ def test_configurar_logging_persiste_no_banco(logger_limpo):
     direto no banco para análise estatística."""
     import sqlite3
 
-    config.configurar_logging()
-    config.log_no_executado("preparar_contexto", "thread-999", 512, 0.1)
+    observabilidade.configurar_logging()
+    observabilidade.log_no_executado("preparar_contexto", "thread-999", 512, 0.1)
 
     conn = sqlite3.connect(str(config.OBSERVABILIDADE_DB_PATH))
     conn.row_factory = sqlite3.Row
@@ -107,15 +107,10 @@ def test_handler_banco_usa_postgres_quando_database_url_definida(monkeypatch):
 
     monkeypatch.setattr("psycopg.connect", lambda *args, **kwargs: _ConexaoFake())
 
-    handler = config._HandlerBancoDeDados()
-
-    assert handler._postgres is True
-    assert handler._marcador == "%s"
-    assert "CREATE TABLE IF NOT EXISTS eventos_log" in comandos_executados[0][0]
-    assert "SERIAL PRIMARY KEY" in comandos_executados[0][0]
+    handler = observabilidade.HandlerBancoDeDados()
 
     registro = logging.LogRecord(
-        name=config.NOME_LOGGER,
+        name=observabilidade.NOME_LOGGER,
         level=logging.INFO,
         pathname=__file__,
         lineno=1,
@@ -131,18 +126,20 @@ def test_handler_banco_usa_postgres_quando_database_url_definida(monkeypatch):
     }
     handler.emit(registro)
 
+    assert "CREATE TABLE IF NOT EXISTS eventos_log" in comandos_executados[0][0]
+    assert "SERIAL PRIMARY KEY" in comandos_executados[0][0]
     sql_insercao, parametros = comandos_executados[1]
     assert "%s" in sql_insercao
     assert parametros[5] == "preparar_contexto"  # coluna "no"
 
 
 def test_callback_llm_loga_sucesso_com_provedor_e_modelo(logger_limpo, capsys):
-    """_CallbackObservabilidadeLLM (config.py) é o callback anexado à
+    """CallbackObservabilidadeLLM (observabilidade.py) é o callback anexado à
     cadeia de fallback inteira em get_llm() -- aqui exercitado
     diretamente, sem precisar montar a cadeia real, simulando o ciclo de
     vida de 1 tentativa bem-sucedida (on_chat_model_start -> on_llm_end)."""
-    config.configurar_logging()
-    callback = config._CallbackObservabilidadeLLM()
+    observabilidade.configurar_logging()
+    callback = observabilidade.CallbackObservabilidadeLLM()
     run_id = "run-1"
     serialized = {"id": ["langchain_google_genai", "chat_models", "ChatGoogleGenerativeAI"],
                   "kwargs": {"model": "gemini-2.5-flash"}}
@@ -164,8 +161,8 @@ def test_callback_llm_loga_falha_antes_do_proximo_provedor_assumir(logger_limpo,
     callback registra sucesso=False com o erro, permitindo distinguir essa
     tentativa da que o próximo provedor da cadeia de fallback faz em
     seguida."""
-    config.configurar_logging()
-    callback = config._CallbackObservabilidadeLLM()
+    observabilidade.configurar_logging()
+    callback = observabilidade.CallbackObservabilidadeLLM()
     run_id = "run-2"
     serialized = {
         "id": ["langchain_groq", "chat_models", "ChatGroq"],
@@ -184,7 +181,7 @@ def test_callback_llm_loga_falha_antes_do_proximo_provedor_assumir(logger_limpo,
 def test_ciclo_completo_emite_1_log_estruturado_por_no_executado(
     logger_limpo, capsys, fake_llm
 ):
-    config.configurar_logging()
+    observabilidade.configurar_logging()
 
     rodar_investigacao_com_respostas(511, RESPOSTAS)
 

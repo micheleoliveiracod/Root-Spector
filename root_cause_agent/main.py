@@ -1,10 +1,4 @@
-"""Harness de teste: roda o grafo inteiro com respostas fornecidas em
-código (não interativo, sem servidor), para tests/test_graph.py validar o
-agente sem precisar subir a API/frontend.
-
-A interação real do operador acontece pela interface web (backend/main.py
-+ frontend/), não por este módulo -- ver specs/design.md.
-"""
+"""Execução do grafo com respostas prontas, sem API, para testes."""
 
 from __future__ import annotations
 
@@ -21,16 +15,8 @@ def rodar_investigacao_com_respostas(
     graph=None,
     ciclos_anteriores: list | None = None,
 ) -> tuple[Diagnostico, object]:
-    """Roda o grafo do começo ao fim, respondendo cada interrupt() com a
-    próxima resposta de `respostas` (na ordem -- 6 Ishikawa + 5 porquês,
-    assumindo que cada resposta é informativa na 1ª tentativa). Usa um
-    checkpointer em memória por padrão (build_graph(":memory:")).
-
-    Retorna (diagnostico, graph): o `graph` devolvido permite rodar um
-    segundo ciclo no mesmo thread_id (cenário de "pedir ajuste"), passando-o
-    de volta como `graph=` e o diagnóstico anterior convertido em
-    CicloAnterior via `ciclos_anteriores=[...]`.
-    """
+    """Responde cada pausa com o próximo item de `respostas`. Retorna o
+    diagnóstico e o grafo, que pode ser reutilizado em um novo ciclo."""
     if graph is None:
         graph = build_graph(":memory:")
     config = {"configurable": {"thread_id": str(batch_id)}}

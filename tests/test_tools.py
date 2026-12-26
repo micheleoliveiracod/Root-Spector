@@ -9,7 +9,7 @@ import sqlite3
 
 import pytest
 
-from root_cause_agent import tools
+from root_cause_agent import config, lotes, tools
 from root_cause_agent.models import Classification, NaoConformidade, RiskPrediction
 from root_cause_agent.tools import (
     TAMANHO_MAXIMO_RESPOSTA,
@@ -52,6 +52,37 @@ def test_janela_sem_leituras_correspondentes():
     assert "Nenhuma leitura encontrada" in resultado
 
 
+@pytest.mark.parametrize("gravada", [
+    "2026-07-19T19:29:20+00:00",
+    "2026-07-19 19:29:20.225564",
+    "2026-07-19T16:29:20-03:00",
+])
+@pytest.mark.parametrize("inicio, fim, encontra", [
+    ("2026-07-19T00:00:00", "2026-07-19T23:59:59", True),
+    ("2026-07-19 19:00:00", "2026-07-19T20:00:00Z", True),
+    ("2026-07-19T16:00:00-03:00", "2026-07-19T17:00:00-03:00", True),
+    ("2026-07-19T20:00:00", "2026-07-19T23:59:59", False),
+    ("2026-07-19T00:00:00", "2026-07-19T19:00:00", False),
+])
+def test_janela_independe_do_formato_da_data(monkeypatch, tmp_path, gravada, inicio, fim, encontra):
+    banco = tmp_path / "formatos.db"
+    conn = sqlite3.connect(banco)
+    conn.execute(
+        "CREATE TABLE sensor_readings (id INTEGER PRIMARY KEY, batch_id, temperature, ph, "
+        "dissolved_oxygen, pressure, agitator_speed, recorded_at)"
+    )
+    conn.execute("INSERT INTO sensor_readings VALUES (1, 511, 25, 7, 87, 5, 260, ?)", (gravada,))
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(config, "DB_PATH", banco)
+
+    resultado = consultar_leituras_biosensor.func(
+        data_inicio=inicio, data_fim=fim, state=_estado(511)
+    )
+
+    assert ("1 leituras do lote 511" in resultado) is encontra
+
+
 def test_data_invalida_retorna_mensagem_de_erro_sem_lancar_excecao():
     resultado = consultar_leituras_biosensor.func(
         data_inicio="não-é-uma-data",
@@ -71,7 +102,7 @@ def test_janela_invertida_retorna_mensagem_de_erro():
 
 
 def test_conexao_usa_o_timeout_configurado(monkeypatch):
-    """Issue #49: o timeout explícito (TIMEOUT_CONSULTA_SQL) precisa
+    """Issue #49: o timeout explícito (TIMEOUT_SEGUNDOS) precisa
     chegar de fato até sqlite3.connect, não só existir como constante."""
     chamadas = []
     connect_original = sqlite3.connect
@@ -88,7 +119,7 @@ def test_conexao_usa_o_timeout_configurado(monkeypatch):
         state=_estado(511),
     )
 
-    assert chamadas == [tools.TIMEOUT_CONSULTA_SQL]
+    assert chamadas == [lotes.TIMEOUT_SEGUNDOS]
 
 
 def test_retry_recupera_apos_falha_transitoria(monkeypatch):
