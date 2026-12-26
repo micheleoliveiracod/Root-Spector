@@ -22,12 +22,12 @@ recebido.
 | Guardrail | Onde | O que limita |
 |---|---|---|
 | Roteamento determinístico em Python | `nodes.py:rotear_apos_ferramenta`, `nodes.py:rotear_apos_avaliar` | O LLM nunca decide para onde o grafo avança, só o conteúdo de uma pergunta ou o julgamento de informatividade. Uma instrução embutida na resposta do operador não tem como alterar o fluxo da investigação |
-| Segredos fora do contexto do LLM | `config.py:get_llm()` | Chaves de API são lidas do `.env` só para configurar o provedor, nunca entram em uma `SystemMessage`/`HumanMessage`. O LLM não pode revelar o que nunca recebeu |
+| Segredos fora do contexto do LLM | `llm.py:get_llm()` | Chaves de API são lidas do `.env` só para configurar o provedor, nunca entram em uma `SystemMessage`/`HumanMessage`. O LLM não pode revelar o que nunca recebeu |
 | `batch_id` injetado, não escolhido pelo LLM | `tools.py:consultar_leituras_biosensor`, via `InjectedState` | A tool não pode ser redirecionada para consultar outro lote |
 | Tool somente leitura, datas validadas | mesma tool | `SELECT` fixo, sem ação destrutiva no domínio; formato ISO e `data_inicio <= data_fim` validados antes de qualquer consulta ao banco |
 | Validação determinística da resposta (Camada 1) | `tools.py:validar_resposta_operador` | Rejeita resposta vazia ou frase evasiva conhecida antes de qualquer julgamento de LLM |
 | Máximo de 2 tentativas por pergunta (Camada 2) | `nodes.py:avaliar_informatividade` | Impede que o agente fique preso pedindo a mesma pergunta indefinidamente após uma resposta considerada não informativa |
-| Cadeia de fallback de LLM com limite | `config.py:get_llm()` | Se todos os provedores configurados falharem, a exceção vira `FalhaLLMError`, e a API responde HTTP 503 em vez de travar |
+| Cadeia de fallback de LLM com limite | `llm.py:get_llm()` | Se todos os provedores configurados falharem, a exceção vira `FalhaLLMError`, e a API responde HTTP 503 em vez de travar |
 
 `tests/test_seguranca_prompt_injection.py` demonstra três desses
 guardrails sob um cenário adversarial concreto: uma resposta do operador
@@ -101,9 +101,9 @@ fixo e sem nenhum limite de requisições por cliente. Qualquer origem podia
 chamar a API, e nada impedia um número arbitrário de requisições por
 segundo vindas do mesmo IP.
 
-**Guardrail.** `backend/main.py:_origens_cors()` lê `CORS_ALLOWED_ORIGINS`
+**Guardrail.** `backend/guardrails.py:origens_cors()` lê `CORS_ALLOWED_ORIGINS`
 (env var, lista separada por vírgula; `*` continua sendo o padrão em
-desenvolvimento local). `backend/main.py:limitar_taxa` é uma dependency
+desenvolvimento local). `backend/guardrails.py:limitar_taxa` é uma dependency
 do FastAPI aplicada a toda a API, contando requisições por IP numa janela
 deslizante de `JANELA_LIMITE_TAXA_SEGUNDOS` (60) segundos; ao atingir
 `LIMITE_REQUISICOES_POR_JANELA` (20), a próxima requisição do mesmo IP
@@ -127,11 +127,11 @@ produção, com o backend num domínio público, qualquer cliente com a URL
 consegue listar lotes, iniciar e responder investigações, ou ler o
 resumo diário agregado, sem nenhuma credencial.
 
-**Guardrail.** `backend/main.py:exigir_api_key`, uma dependency aplicada
+**Guardrail.** `backend/guardrails.py:exigir_api_key`, uma dependency aplicada
 às rotas de lotes, investigações e resumo diário, exige o cabeçalho
 `X-API-Key` igual ao valor de `INTERNAL_API_KEY` (env var); sem essa
 variável definida, nenhuma chave é exigida, o comportamento de
-desenvolvimento local. `relatorio.pdf` e `/reports` ficam de fora dessa
+desenvolvimento local. Apenas `relatorio.pdf` fica de fora dessa
 exigência, o link do relatório em PDF precisa continuar clicável direto
 do e-mail do workflow n8n, sem cabeçalho customizado.
 
@@ -140,6 +140,21 @@ junto do CORS e do limite de taxa, mas resolvendo um problema diferente
 dos dois: CORS e limite de taxa não identificam quem faz a chamada, só
 de onde ou com que frequência; a chave de API é o único guardrail dos
 quatro que efetivamente autentica o cliente.
+
+### Uma execução por vez em cada lote
+
+**Problema.** Recarregar a página e retomar um lote enquanto a resposta
+anterior ainda era processada iniciava uma segunda execução sobre o mesmo
+`thread_id`. A resposta podia ficar registrada contra uma pergunta que o
+operador não viu.
+
+**Guardrail.** `investigacao.py:_execucao_exclusiva` permite uma execução
+por lote. `iniciar`, `responder` e `ajustar` devolvem HTTP 409 enquanto
+houver outra em andamento; lotes diferentes não se bloqueiam. O controle é
+mantido em memória por processo, como o limite de taxa.
+
+**Onde esse limite deveria caber.** No ciclo da investigação, não na camada
+de transporte, porque protege a integridade da trilha de auditoria.
 
 ## Quando novos limites fariam sentido
 

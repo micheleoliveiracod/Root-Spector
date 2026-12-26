@@ -1,5 +1,7 @@
 # Apresentação: Root-Spector (2 slides)
 
+> Registro da entrega da Fase 1 (julho de 2026). O estado atual está no `README.md` e em `docs/diagrama-fluxo.md`.
+
 ## Slide 1: O problema e o agente
 
 **Problema**

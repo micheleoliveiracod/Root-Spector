@@ -15,7 +15,8 @@ produção de agentes de inteligência artificial, depois que o agente
 estiver cem por cento funcional localmente. Por isso este plano fica
 numa pasta separada, `specs/deploy-producao/`, não conta nota, não deve
 ser confundido com os critérios avaliados, e não compete em prioridade
-com as issues de `specs/fase02/gitflow.md`.
+com as issues de
+`specs/fase02/gitflow.md`.
 
 ## Stack escolhida, Render, Vercel e Azure
 
@@ -111,7 +112,7 @@ correspondendo às issues #58, #59, #60 e #61 no GitHub.
   quando `DATABASE_URL` estiver definida, apontando para a instância do
   Azure Database for PostgreSQL, senão mantém o `SqliteSaver`, sem
   nenhuma mudança no ambiente de desenvolvimento sem essa variável.
-  `config.py::_HandlerBancoDeDados` segue a mesma regra para
+  `observabilidade.py::HandlerBancoDeDados` segue a mesma regra para
   `eventos_log`, na mesma instância de Postgres.
 - **Critérios de aceite:** teste automatizado cobre os dois caminhos, com
   `DATABASE_URL` apontando para um Postgres simulado e sem ela; rodar

@@ -30,7 +30,6 @@ tests/                toda a suíte, achatada (sem subpastas por feature)
 specs/                docs estáveis (agora com specs/fase02/)
 docs/                 docs vivas
 deploy/                containerização
-scripts/               administração do GitHub
 ```
 
 **Decisão: manter essa estrutura de topo exatamente como está.** Nenhuma
@@ -42,16 +41,14 @@ responsabilidade única que já rege `root_cause_agent/`:
 |---|---|---|
 | RAG (retrieval + recomendação) | `root_cause_agent/rag.py` (novo módulo) + novo(s) nó(s) em `nodes.py` + campos novos em `state.py`/`models.py` | É mais um nó do grafo, não um subsistema separado, mesma lógica que já levou "orquestrador" e "relatório" a serem nós do mesmo grafo em vez de agentes separados (`specs/design.md` § Decisão de simplicidade, Fase 1) |
 | Base de conhecimento (documentos curados) | `data/base_conhecimento/` (novo, paralelo a `data/simulacao_causa_raiz/`) | Mesmo padrão já estabelecido pra dados versionados e claramente rotulados como curados |
-| Logging estruturado | Configurado em `root_cause_agent/config.py` (já é o módulo central de configuração), usado em `nodes.py`/`backend/main.py`, sem módulo novo | É configuração, não uma feature com lógica própria |
+| Logging estruturado | Configurado em `root_cause_agent/observabilidade.py`, usado em `nodes.py`/`backend/main.py`, sem módulo novo | É configuração, não uma feature com lógica própria |
 | Teste de prompt injection | `tests/test_seguranca_prompt_injection.py` (novo arquivo, mesmo nível dos outros `test_*.py`) | `tests/` já é achatada por design, não introduzir subpastas por feature agora |
 | Tool `consultar_recorrencia` | `root_cause_agent/tools.py` (junto da tool existente), consulta a tabela `relatorios` | Mesmo arquivo da tool de biosensor, mesmo padrão (`@tool` + `InjectedState`) |
 | Endpoint de resumo diário (low-code) | Nova rota `GET /api/relatorios/resumo-diario` em `backend/main.py` | É só mais uma rota FastAPI, não justifica módulo próprio |
 
 **Únicas 2 pastas novas no repositório inteiro:**
 - `data/base_conhecimento/`, os documentos curados do RAG.
-- `docs/fase02/`, documentação viva desta fase (prompts, qa, devops,
-  low-code, mesmo padrão de subpastas que o próprio PDF sugere para
-  `/docs/prompts`, `/docs/qa`, `/docs/evidencias`), sem tocar em
+- `docs/fase02/`, documentação desta fase (qa, devops, low-code), sem tocar em
   `docs/prompts.md` da Fase 1.
 
 Isso mantém a promessa de "minimalista", quem abrir o repositório
@@ -72,14 +69,16 @@ orquestrar_analise
    ├──> formular_porque (loop 5 Porquês, já existe, sem mudança)
    └──> pre_busca_rag (novo -- consulta a base por categoria_principal,
                         só levanta candidatos, não gera recomendação)
-   ambos convergem em ──> recomendar_tratativa (novo)
+gerar_causa_raiz ──> recomendar_tratativa (novo, lê candidatos_rag do estado)
 ```
 
 `pre_busca_rag` não depende do resultado dos 5 Porquês (só da categoria),
 e o loop dos 5 Porquês não depende do RAG, são genuinamente
-independentes, LangGraph nativamente suporta esse fan-out/join (múltiplas
-arestas saindo de `orquestrar_analise`, convergindo num nó que só roda
-quando os dois anteriores terminaram).
+independentes, LangGraph nativamente suporta esse fan-out (múltiplas
+arestas saindo de `orquestrar_analise`). Não há aresta de `pre_busca_rag`
+para `recomendar_tratativa`: ela dispararia o nó antes do fim dos 5
+Porquês, ainda sem diagnóstico. A busca grava `candidatos_rag` no estado, e
+`recomendar_tratativa`, que vem depois de `gerar_causa_raiz`, lê de lá.
 
 ### 2.2 RAG, desenho técnico
 
@@ -170,12 +169,12 @@ lote da investigação.
   `LimiteTentativasExcedidoError`, e a API responde HTTP 429.
 - `TAMANHO_MAXIMO_RESPOSTA` (`tools.py`): limite de 2000 caracteres na
   resposta do operador, rejeitado na mesma Camada 1.
-- `CORS_ALLOWED_ORIGINS` + `limitar_taxa` (`backend/main.py`): CORS
+- `CORS_ALLOWED_ORIGINS` + `limitar_taxa` (`backend/guardrails.py`): CORS
   restrito via variável de ambiente e limite de 20 requisições por minuto
   por IP, aplicado a toda a API, sem efeito quando `LLM_PROVIDER=fake`.
-- `INTERNAL_API_KEY` + `exigir_api_key` (`backend/main.py`): cabeçalho
+- `INTERNAL_API_KEY` + `exigir_api_key` (`backend/guardrails.py`): cabeçalho
   `X-API-Key` exigido nas rotas de lotes, investigações e resumo diário
-  quando a variável estiver definida; `relatorio.pdf` e `/reports` ficam
+  quando a variável estiver definida; apenas `relatorio.pdf` fica
   de fora, para o link do e-mail do n8n continuar clicável.
 
 ---
@@ -183,7 +182,7 @@ lote da investigação.
 ## 4. Observabilidade, 2 sinais correlacionados
 
 - **Sinal 1, logs estruturados (JSON)**: `logging` da stdlib configurado
-  em `config.py`, um registro por nó executado (`thread_id`, `batch_id`,
+  em `observabilidade.py`, um registro por nó executado (`thread_id`, `batch_id`,
   nome do nó, timestamp, duração), emitido em stdout e persistido na
   tabela `eventos_log`, SQLite local por padrão ou Postgres, na mesma
   instância do checkpointer do grafo, quando `DATABASE_URL` estiver

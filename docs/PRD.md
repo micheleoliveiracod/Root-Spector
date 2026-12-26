@@ -12,7 +12,7 @@ Root-Spector é um agente de IA (LangGraph) que conduz, em conjunto com um
 operador humano, a investigação de causa raiz de uma Não-Conformidade (NC)
 de processo produtivo, mapeando o contexto do desvio com um diagrama de
 Ishikawa e aprofundando na categoria mais provável com o método dos 5
-Porquês, e produz um relatório estruturado (JSON + HTML) da causa raiz
+Porquês, e produz um relatório estruturado (JSON + PDF sob demanda) da causa raiz
 identificada. É o complemento de causa raiz do
 [BiotecPredict](https://github.com/micheleoliveiracod/Projeto-avaliativo-M1-2-BiotecPredict)
 (projeto da mesma autora), que classifica lotes de bioprocesso por risco a
@@ -57,14 +57,15 @@ em `specs/product.md` § Problema.
 - **Operadores de processo/qualidade** de manufatura de bioprocessos, o
   usuário direto, que conduz a investigação pelo navegador.
 - **Analistas/engenheiros de qualidade** responsáveis por investigação de
-  NC, consomem o relatório final (JSON/HTML) como evidência estruturada.
+  NC, consomem o relatório final (JSON/PDF) como evidência estruturada.
 
 ## 5. Proposta de solução
 
 Uma plataforma web local (FastAPI + React, uma única tela) que:
 
 1. Lista os lotes já classificados por risco pelo BiotecPredict, destacando
-   os elegíveis para investigação (`WARNING`/`CRITICAL`) e os parâmetros de
+   os elegíveis para investigação (`WARNING`/`CRITICAL`, ou
+   `risk_prediction` diferente de `LOW_RISK`) e os parâmetros de
    biosensor fora da faixa aceitável.
 2. Conduz uma conversa estruturada em duas fases com o operador: 6
    perguntas de contexto (Ishikawa/6M), depois 5 perguntas "por quê"
@@ -75,7 +76,7 @@ Uma plataforma web local (FastAPI + React, uma única tela) que:
    julgamento do LLM) para manter a qualidade da investigação sem travar o
    fluxo indefinidamente.
 5. Sintetiza a cadeia completa numa causa raiz estruturada, gera o
-   relatório (JSON + HTML) e apresenta ao operador para revisão, que pode
+   relatório (JSON + PDF sob demanda) e apresenta ao operador para revisão, que pode
    pedir ajuste, reabrindo um novo ciclo com o anterior preservado para
    auditoria.
 
@@ -93,7 +94,7 @@ Escopo desta entrega e `specs/requirements.md`):
   datas validada.
 - Validação em duas camadas da resposta do operador.
 - Revisão do operador com opção de pedido de ajuste (novo ciclo).
-- Relatório final em JSON + HTML.
+- Relatório final em JSON (tabela `relatorios`) + PDF sob demanda.
 - Fallback de LLM em cadeia (Groq → Gemini → Anthropic → OpenAI).
 
 **Fora do escopo na entrega da Fase 1:**
@@ -116,7 +117,7 @@ centrais:
 | RF1–RF3 | Validar a NC de entrada; carregar regras do setor; identificar deterministicamente os parâmetros fora da faixa antes de qualquer envolvimento do LLM |
 | RF4–RF6 | Conduzir exatamente 6 perguntas Ishikawa, identificar a categoria principal, conduzir exatamente 5 Porquês ancorados nela |
 | RF7–RF8 | Pausar em cada uma das 11 iterações (human-in-the-loop); manter a cadeia completa como memória do grafo |
-| RF9–RF10 | Gerar o diagnóstico e os relatórios JSON/HTML ao final; permitir pedido de ajuste |
+| RF9–RF10 | Gerar o diagnóstico e o relatório (JSON gravado, PDF sob demanda) ao final; permitir pedido de ajuste |
 | RF11 | Permitir trocar o provedor/modelo de LLM por configuração |
 | RF12 | Expor uma interface web que lista lotes e conduz a investigação inteiramente pelo navegador, com o histórico de parâmetros sempre visível |
 | RF13 | Validar a resposta do operador em duas camadas (determinística + LLM, até 2 tentativas) |
@@ -135,7 +136,7 @@ simplicidade (sem camadas de abstração além do necessário) e resiliência
 ```
 Operador abre a aplicação
    → vê a lista de lotes já classificada por risco
-   → escolhe um lote elegível (WARNING/CRITICAL)
+   → escolhe um lote elegível (WARNING/CRITICAL ou risco diferente de LOW_RISK)
    → responde 6 perguntas de contexto (Ishikawa)
    → responde 5 perguntas "por quê" (ancoradas na categoria identificada)
    → revisa a cadeia completa + causa raiz + link do relatório
@@ -155,9 +156,10 @@ completo em `specs/requirements.md` § Critérios de aceitação. Resumo:
   provedor de LLM real nem de `data/biotecpredict.db`.
 - Com `data/biotecpredict.db` presente, a interface conduz uma
   investigação completa (11 perguntas + revisão) produzindo um
-  `Diagnostico` válido em JSON e HTML.
+  `Diagnostico` válido, gravado em JSON e disponível em PDF.
 - O fluxo de "pedir ajuste" reabre um novo ciclo e preserva o anterior.
-- Nenhuma chave de API nem `data/biotecpredict.db` no histórico de commits.
+- Nenhuma chave de API no histórico de commits. `data/biotecpredict.db` contém
+  só dados sintéticos e é versionado desde a Fase 2, para o deploy.
 - README, `docs/prompts.md` e `docs/apresentacao.md` cobrindo os pontos
   exigidos pelo rubric da disciplina.
 

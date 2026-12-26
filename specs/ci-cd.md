@@ -9,17 +9,11 @@ status de implementação.
 ## Objetivo
 
 Garantir que nenhum código quebrado chegue em `develop`/`main`, lint e
-testes automatizados a cada push nas branches que **têm código pra
-testar**, com o resultado visível antes de qualquer merge/deploy.
+testes automatizados em todo push e PR para `develop`, com o resultado visível antes de qualquer merge/deploy.
 
-O gate automático roda em `feature/*` (onde o código do agente é
-escrito), `develop` (branch de integração) e `main` (onde o deploy
-acontece, ver `specs/deploy-producao/plano.md`). Fica de fora `docs/*`
-e `chore/*`, branches sem código de produto pra testar (`docs/*` é
-specs/documentação pura; `chore/*` é configuração/infraestrutura de
-dados) rodariam a mesma suíte e sempre passariam, gastando minutos de CI
-à toa. `test/*`/`bugfix/*` seguem a mesma regra (sem gate próprio), se
-um dia precisarem, é só adicionar o padrão de branch na lista abaixo.
+O gate roda em `develop`, a branch de integração, no push e na abertura ou
+atualização de um PR. Também pode ser disparado manualmente
+(`workflow_dispatch`). Um novo push cancela a execução anterior do mesmo PR.
 
 Dado o tamanho do projeto (entrega individual, escopo deliberadamente
 simples, RNF5), o pipeline é **um único workflow**, sem Docker, sem
@@ -33,38 +27,25 @@ reais.
 
 ## Workflow: CI, Lint & Testes
 
-**Arquivo:** `.github/workflows/ci.yml`, implementado e verificado
-localmente (`docs/gitflow.md` M4); commit/push formal ainda pendente, como
-o resto do projeto além de M1.
-
-**Dispara em `push`, só nas 3 branches abaixo (nenhuma outra):**
-- `feature/*`, valida o código assim que é empurrado, antes mesmo de
-  abrir PR pra `develop`.
-- `develop`, valida o estado da branch de integração depois de cada
-  merge (de qualquer família, mesmo as sem gate próprio, como `docs/*`/
-  `chore/*`, acabam validadas aqui uma vez, já integradas ao resto).
-- `main`, valida antes/durante o deploy (`release/*`/`hotfix/*` →
-  `main`); é o último gate antes de qualquer coisa ir pro Render/Vercel
-  (ver `specs/deploy-producao/plano.md`).
-
-Deliberadamente **não** dispara em `push` em `docs/*` nem `chore/*`
-(sem código de produto, sempre passaria, gastando CI à toa) nem em
-evento `pull_request` isolado (quando a PR é aberta, o GitHub já mostra
-o resultado do push mais recente daquele commit como check da PR, não
-precisa de um segundo disparo pelo mesmo SHA).
+**Arquivo:** `.github/workflows/ci.yml`.
 
 ```yaml
 on:
   push:
-    branches: ["feature/**", "develop", "main"]
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch: {}
 ```
+
+`main` não dispara o workflow: ela só recebe código já validado em `develop`.
 
 **Jobs:**
 
 | Job | Ferramenta | O que valida |
 |---|---|---|
 | `lint` | `ruff check .` | Estilo e erros estáticos do Python |
-| `test` | `pytest` | `tests/test_tools.py`, `tests/test_graph.py`, `tests/test_config.py` (fallback Gemini→Groq→Anthropic→OpenAI, mockado), `tests/test_backend.py` (rotas do `backend/main.py` via `TestClient` + contrato OpenAPI via `openapi-spec-validator`), usando exclusivamente `tests/fixtures/biotecpredict_teste.db`, nunca `data/biotecpredict.db`, e sem chamar um provedor de LLM real |
+| `test` | `pytest` | Toda a suíte de `tests/`, entre eles `tests/test_tools.py`, `tests/test_graph.py`, `tests/test_config.py` (fallback Groq→Gemini→Anthropic→OpenAI, mockado), `tests/test_backend.py` (rotas do `backend/main.py` via `TestClient` + contrato OpenAPI via `openapi-spec-validator`), usando exclusivamente `tests/fixtures/biotecpredict_teste.db`, nunca `data/biotecpredict.db`, e sem chamar um provedor de LLM real |
 | `frontend-test` | `npm run test` (Vitest + React Testing Library) | Componentes de `frontend/src/components/` (render + interação básica, `api.ts` mockado) |
 | `e2e` | `npx playwright test` (`tests/e2e/`) | Fluxo completo pelo navegador: lista de lotes → 11 perguntas → revisão (com link do relatório já gerado) → pedir ajuste. Backend e frontend sobem automaticamente (`webServer` do `playwright.config.ts`), sempre contra a fixture de teste e um LLM fake (`LLM_PROVIDER=fake`), roda igual local e no CI, mesmo comando |
 
@@ -79,17 +60,9 @@ navegador do Playwright (`npx playwright install --with-deps chromium`) →
 `npx playwright test`; em caso de falha, o relatório HTML do Playwright é
 publicado como artefato do job.
 
-**Regra de merge:** um PR de `feature/*` pra `develop` só é mergeado com
-o CI verde do push mais recente daquele commit (automático, via o
-workflow acima). PRs de `docs/*`/`chore/*` não têm CI automático, o
-merge depende só de revisão manual (checklist do PR, ver
-`specs/gitflow.md`).
-O merge de `release/*`/`hotfix/*` → `main` **dispara este workflow** (é
-um `push` em `main`), precisa estar verde antes do deploy de verdade
-acontecer. Sem branch protection paga, toda regra de merge é seguida
-manualmente antes de qualquer merge de qualquer forma, mas o workflow
-roda de verdade em `feature/*`/`develop`/`main` e o resultado (✅/❌)
-fica visível no PR/na aba Actions.
+**Regra de merge:** um PR para `develop` só é mergeado com o CI verde. O
+merge de `release/*`/`hotfix/*` em `main` parte de código já validado em
+`develop`. Sem branch protection paga, a regra é conferida manualmente.
 
 ---
 
@@ -113,10 +86,9 @@ select = ["E", "F", "I", "UP"]
 
 - Deploy automatizado (CD) dentro deste workflow, o projeto roda
   localmente, via `uvicorn` + `npm run dev` ou via `deploy/` (Docker +
-  docker-compose, ver `specs/structure.md`). O `push` em `main` já
-  dispara o gate de lint/testes (acima), mas nenhum passo de deploy de
-  verdade (Render/Vercel/Azure) está implementado ainda, plano
-  separado, fora do escopo avaliado, em `specs/deploy-producao/plano.md`.
+  docker-compose, ver `specs/structure.md`). O deploy em produção
+  (Render/Vercel/Azure) não faz parte deste workflow, ver
+  `docs/deploy-producao.md`.
 - Cobertura mínima obrigatória / Codecov, os critérios de aceitação
   (`specs/requirements.md`) definem o que precisa passar, não uma métrica
   de cobertura.
@@ -160,7 +132,5 @@ npx playwright test --config tests/e2e/playwright.config.ts
    abrir o trace viewer; no CI, baixar o artefato `playwright-report` do job
    que falhou. Confirmar que `LLM_PROVIDER=fake` está setado, sem isso a
    suíte tentaria chamar um provedor real.
-5. CI não dispara → conferir se é um `push` em `feature/*`, `develop` ou
-   `main`; `docs/*`/`chore/*` nunca disparam (de propósito, sem código
-   pra testar), e abrir uma PR sozinha também não dispara nada por conta
-   própria, precisa de um push numa das 3 branches acima.
+5. CI não dispara → conferir se é um push em `develop` ou um PR para
+   `develop`. Em outros casos, usar o disparo manual na aba Actions.

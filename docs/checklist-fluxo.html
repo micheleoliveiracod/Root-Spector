@@ -375,7 +375,7 @@
     <p class="dek">Onde o projeto está em relação ao que a disciplina exige, e como o agente vai funcionar de fato no cenário de negócio: lote reprovado pelo BiotecPredict entra, diagnóstico de causa raiz sai.</p>
   </header>
 
-  <p class="stale-note"><strong>Nota (2026-07-19):</strong> a tabela de checklist abaixo foi atualizada para refletir o estado atual (implementação completa e verificada localmente). O pipeline visual na 2ª seção continua sendo o <strong>desenho original</strong> (só 5 Porquês, <code>input()</code> bloqueante, sem interface web), desde então o design evoluiu para Ishikawa + 5 Porquês, plataforma web (FastAPI + React) com <code>interrupt()</code>/checkpointer, fallback de LLM em cadeia (Gemini → Groq → Anthropic → OpenAI) e validação em duas camadas da resposta do operador. Ver <code>docs/diagrama-fluxo.md</code> (Mermaid) ou <code>docs/fluxo-tecnico-agente.html</code> para o desenho corrente, nó a nó.</p>
+  <p class="stale-note"><strong>Nota (2026-07-19):</strong> a tabela de checklist abaixo foi atualizada para refletir o estado atual (implementação completa e verificada localmente). O pipeline visual na 2ª seção continua sendo o <strong>desenho original</strong> (só 5 Porquês, <code>input()</code> bloqueante, sem interface web), desde então o design evoluiu para Ishikawa + 5 Porquês, plataforma web (FastAPI + React) com <code>interrupt()</code>/checkpointer, fallback de LLM em cadeia (Groq → Gemini → Anthropic → OpenAI) e validação em duas camadas da resposta do operador. Ver <code>docs/diagrama-fluxo.md</code> (Mermaid) ou <code>docs/fluxo-tecnico-agente.html</code> para o desenho corrente, nó a nó.</p>
 
   <section>
     <h2>Checklist de requisitos obrigatórios</h2>

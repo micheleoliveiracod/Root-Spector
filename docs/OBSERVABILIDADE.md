@@ -2,7 +2,7 @@
 
 Este documento descreve os dois sinais de observabilidade correlacionados
 exigidos pelo PDF (§4.6) e o reforço de resiliência que acompanha o mesmo
-requisito. O código correspondente está em `root_cause_agent/config.py`
+requisito. O código correspondente está em `root_cause_agent/observabilidade.py`
 (sinal 1, configuração de logging e o callback de chamadas de LLM),
 `root_cause_agent/graph.py` (onde cada nó do grafo é instrumentado) e
 `root_cause_agent/tools.py` (timeout/retry); a análise original está em
@@ -12,11 +12,11 @@ está em `tests/test_observabilidade.py`, `tests/test_checkpointer.py` e
 
 ## Sinal 1: logging estruturado (JSON)
 
-`config.py:configurar_logging()` configura o logger `root_cause_agent`
+`observabilidade.py:configurar_logging()` configura o logger `root_cause_agent`
 para emitir 1 linha de JSON por registro em dois lugares: stdout (leitura
 humana em runtime, sem dependência nova, só a `logging` da biblioteca
 padrão) e a tabela `eventos_log`, gravada por
-`config.py:_HandlerBancoDeDados`. Essa tabela vive em SQLite local
+`observabilidade.py:HandlerBancoDeDados`. Essa tabela vive em SQLite local
 (`data/observabilidade.db`) por padrão, ou na mesma instância de Postgres
 do checkpointer do grafo quando `DATABASE_URL` estiver definida (deploy,
 ver `specs/deploy-producao/plano.md`). É essa cópia em banco, não o
@@ -53,8 +53,8 @@ duplicação indevida (ver comentário em `graph.py:_com_log_estruturado` e
 
 ### Desempenho por provedor de LLM na cadeia de fallback
 
-`config.py:_CallbackObservabilidadeLLM` é um callback do LangChain
-anexado à cadeia de fallback inteira (`get_llm()`), não só ao provedor
+`observabilidade.py:CallbackObservabilidadeLLM` é um callback do LangChain
+anexado a cada modelo da cadeia de fallback (`get_llm()`), não só ao provedor
 principal. Callbacks do LangChain disparam para cada tentativa dentro de
 `with_fallbacks()`, inclusive as que falham antes do próximo provedor
 assumir, então esse callback captura o fallback de verdade acontecendo,
@@ -114,7 +114,7 @@ um banco travado por outro processo, ou um arquivo corrompido, bloquearia
 a chamada indefinidamente ou propagaria uma exceção crua para o nó
 agêntico que chamou a tool.
 
-**Guardrail.** `tools.py:TIMEOUT_CONSULTA_SQL` (5 segundos) é passado
+**Guardrail.** `lotes.py:TIMEOUT_SEGUNDOS` (5 segundos) é passado
 explicitamente a `sqlite3.connect()`, o tempo que o SQLite espera por um
 lock antes de desistir. `tools.py:MAX_TENTATIVAS_CONSULTA_SQL` (2) tenta a
 conexão mais de uma vez antes de desistir, com um intervalo de
