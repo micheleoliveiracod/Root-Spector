@@ -45,7 +45,7 @@ cruza manualmente o evento com o histórico do processo:
 Uma plataforma web local que:
 
 - Lista os lotes já classificados por risco (saída do BiotecPredict),
-  destacando os elegíveis para investigação (risco médio/alto).
+  destacando os elegíveis para investigação.
 - Conduz uma conversa estruturada em duas fases com o operador: primeiro um
   mapeamento de contexto por categoria (Ishikawa/6M), depois um
   aprofundamento de 5 Porquês ancorado na categoria mais provável
@@ -58,8 +58,8 @@ Uma plataforma web local que:
 - Sintetiza a cadeia completa numa causa raiz estruturada, gera o relatório
   e apresenta ao operador pra revisão, que pode pedir ajuste (reabrindo um
   novo ciclo, com o anterior preservado para auditoria).
-- Produz o relatório final em JSON (consumo por outros sistemas) e HTML
-  (leitura humana).
+- Produz o relatório final em JSON (consumo por outros sistemas) e PDF sob
+  demanda (leitura humana).
 
 ---
 
@@ -99,7 +99,7 @@ Uma plataforma web local que:
   até 2 tentativas por pergunta).
 - Revisão do operador com o relatório já gerado, e opção de pedido de
   ajuste (novo ciclo, histórico preservado).
-- Relatório final em JSON + HTML.
+- Relatório final em JSON + PDF sob demanda.
 - Fallback de LLM em cadeia (Groq → Gemini → Anthropic → OpenAI, Fase 2;
   Gemini era o principal na Fase 1) para resiliência a falhas de rede/rate
   limit/chave.
@@ -143,11 +143,12 @@ ambos confirmados no código-fonte real:
 | Sinal | Faixa | Classificação |
 |---|---|---|
 | `compliance_score` | 80–100 | ACCEPTABLE |
-| `compliance_score` | 45–79 | WARNING |
-| `compliance_score` | 0–44 | CRITICAL |
+| `compliance_score` | 45–79,99 | WARNING |
+| `compliance_score` | 0–44,99 | CRITICAL |
 | `risk_prediction` |, | LOW_RISK / MEDIUM_RISK / HIGH_RISK (saída de ML, sinal independente) |
 
-Lotes `WARNING`/`CRITICAL` são os elegíveis para investigação, é dessa
+São elegíveis os lotes `WARNING`/`CRITICAL` e os que têm
+`risk_prediction` diferente de `LOW_RISK`, mesmo `ACCEPTABLE`. É dessa
 lista, já classificada, que o operador escolhe o lote.
 
 ---
@@ -170,13 +171,13 @@ o PDF gerado sob demanda a partir dos mesmos dados) contendo:
 
 ## Fonte de Dados
 
-**Demonstração:** `data/biotecpredict.db`, nunca versionado, colocado
-manualmente em `data/`, montado a partir do dataset curado e versionado
+**Demonstração:** `data/biotecpredict.db`, sintético e versionado desde a
+Fase 2, montado a partir do dataset curado e versionado
 `data/simulacao_causa_raiz/` (15 lotes: 5 ideais + 10 com um desvio de
 causa física única cada), classificado pelo motor real (não reimplementado)
 do BiotecPredict, ver `specs/design.md` § Estratégia de dados para a
 proveniência completa. `docs/demo/gabarito-testes.md` tem o roteiro de
-respostas esperadas pros dois lotes elegíveis do dataset atual.
+respostas esperadas para os 10 lotes elegíveis do dataset atual.
 
 **Teste:** `tests/fixtures/biotecpredict_teste.db`, fixture sintética e
 determinística, arquivo estático e versionado, usada exclusivamente pelos

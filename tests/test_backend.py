@@ -4,29 +4,25 @@ servidor real e sem chamar um LLM de verdade (fake_llm, ver conftest.py).
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from openapi_spec_validator import validate
 
+from root_cause_agent.erros import FalhaLLMError, LimiteTentativasExcedidoError
 from root_cause_agent.graph import build_graph
-from root_cause_agent.nodes import FalhaLLMError, LimiteTentativasExcedidoError
 
 MENSAGEM_LLM_INDISPONIVEL = "Serviço de IA indisponível, recarregue a página."
 MENSAGEM_LIMITE_TENTATIVAS = (
     "Limite de respostas rejeitadas atingido para esta pergunta, "
     "investigação encerrada."
 )
-FIXTURE_DB = Path(__file__).parent / "fixtures" / "biotecpredict_teste.db"
 
 
 @pytest.fixture
 def client(fake_llm, monkeypatch):
     import backend.main as backend_main
 
-    monkeypatch.setattr(backend_main, "DB_PATH", FIXTURE_DB)
     grafo_teste = build_graph(":memory:")
     monkeypatch.setattr(backend_main, "grafo", grafo_teste)
     return TestClient(backend_main.app)
@@ -208,10 +204,10 @@ def test_limitar_taxa_bloqueia_apos_o_limite(monkeypatch):
     """Guardrail (Fase 2, governança): sem LLM_PROVIDER=fake, o limite de
     LIMITE_REQUISICOES_POR_JANELA requisições por IP dentro da janela é
     respeitado, e a requisição seguinte é bloqueada com HTTP 429."""
-    import backend.main as backend_main
+    from backend import guardrails
 
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
-    backend_main._requisicoes_por_ip.clear()
+    guardrails._requisicoes_por_ip.clear()
 
     class _FakeClient:
         host = "203.0.113.1"
@@ -219,23 +215,23 @@ def test_limitar_taxa_bloqueia_apos_o_limite(monkeypatch):
     class _FakeRequest:
         client = _FakeClient()
 
-    for _ in range(backend_main.LIMITE_REQUISICOES_POR_JANELA):
-        backend_main.limitar_taxa(_FakeRequest())
+    for _ in range(guardrails.LIMITE_REQUISICOES_POR_JANELA):
+        guardrails.limitar_taxa(_FakeRequest())
 
     with pytest.raises(HTTPException) as exc_info:
-        backend_main.limitar_taxa(_FakeRequest())
+        guardrails.limitar_taxa(_FakeRequest())
     assert exc_info.value.status_code == 429
-    assert exc_info.value.detail == backend_main.MENSAGEM_LIMITE_TAXA
+    assert exc_info.value.detail == guardrails.MENSAGEM_LIMITE_TAXA
 
 
 def test_limitar_taxa_sem_efeito_com_llm_fake(monkeypatch):
     """LLM_PROVIDER=fake (usado pela suíte de testes/E2E) desativa o
     limite de taxa -- múltiplas requisições em sequência não são um
     indício de abuso nesse cenário."""
-    import backend.main as backend_main
+    from backend import guardrails
 
     monkeypatch.setenv("LLM_PROVIDER", "fake")
-    backend_main._requisicoes_por_ip.clear()
+    guardrails._requisicoes_por_ip.clear()
 
     class _FakeClient:
         host = "203.0.113.2"
@@ -243,36 +239,36 @@ def test_limitar_taxa_sem_efeito_com_llm_fake(monkeypatch):
     class _FakeRequest:
         client = _FakeClient()
 
-    for _ in range(backend_main.LIMITE_REQUISICOES_POR_JANELA + 5):
-        backend_main.limitar_taxa(_FakeRequest())
+    for _ in range(guardrails.LIMITE_REQUISICOES_POR_JANELA + 5):
+        guardrails.limitar_taxa(_FakeRequest())
 
 
 def test_origens_cors_padrao_libera_qualquer_origem(monkeypatch):
-    import backend.main as backend_main
+    from backend import guardrails
 
     monkeypatch.delenv("CORS_ALLOWED_ORIGINS", raising=False)
-    assert backend_main._origens_cors() == ["*"]
+    assert guardrails.origens_cors() == ["*"]
 
 
 def test_origens_cors_lista_customizada_separada_por_virgula(monkeypatch):
-    import backend.main as backend_main
+    from backend import guardrails
 
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://a.exemplo.com, https://b.exemplo.com")
-    assert backend_main._origens_cors() == ["https://a.exemplo.com", "https://b.exemplo.com"]
+    assert guardrails.origens_cors() == ["https://a.exemplo.com", "https://b.exemplo.com"]
 
 
 def test_exigir_api_key_bloqueia_sem_chave_quando_configurada(client, monkeypatch):
     """Guardrail: com INTERNAL_API_KEY definida, uma rota operacional
     (lotes/investigações/resumo diário) sem o cabeçalho X-API-Key correto
     devolve 401."""
-    import backend.main as backend_main
+    from backend import guardrails
 
     monkeypatch.setenv("INTERNAL_API_KEY", "chave-secreta")
 
     r = client.get("/api/lotes")
 
     assert r.status_code == 401
-    assert r.json()["detail"] == backend_main.MENSAGEM_API_KEY_INVALIDA
+    assert r.json()["detail"] == guardrails.MENSAGEM_API_KEY_INVALIDA
 
 
 def test_exigir_api_key_libera_com_chave_correta(client, monkeypatch):
@@ -307,11 +303,10 @@ def test_relatorio_pdf_nao_exige_chave_mesmo_configurada(client, monkeypatch):
 def test_resumo_diario_sem_data_usa_ontem(client, monkeypatch, tmp_path):
     """Issue #52 (low-code): sem o parâmetro data, o endpoint assume o dia
     anterior, o mesmo dia que o workflow n8n pede 1x por dia."""
-    from root_cause_agent import reports, resumo_diario
+    from root_cause_agent import config
 
     caminho_db = tmp_path / "observabilidade_vazia.db"
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", caminho_db)
-    monkeypatch.setattr(resumo_diario, "OBSERVABILIDADE_DB_PATH", caminho_db)
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", caminho_db)
 
     r = client.get("/api/relatorios/resumo-diario")
     assert r.status_code == 200
@@ -326,7 +321,7 @@ def test_resumo_diario_com_data_invalida_devolve_422(client):
 
 
 def test_resumo_diario_monta_link_de_pdf_com_a_url_da_requisicao(client, monkeypatch, tmp_path):
-    from root_cause_agent import reports, resumo_diario
+    from root_cause_agent import config, reports
     from root_cause_agent.models import (
         CategoriaAnalise,
         Classification,
@@ -336,8 +331,7 @@ def test_resumo_diario_monta_link_de_pdf_com_a_url_da_requisicao(client, monkeyp
     )
 
     caminho_db = tmp_path / "observabilidade_vazia.db"
-    monkeypatch.setattr(reports, "OBSERVABILIDADE_DB_PATH", caminho_db)
-    monkeypatch.setattr(resumo_diario, "OBSERVABILIDADE_DB_PATH", caminho_db)
+    monkeypatch.setattr(config, "OBSERVABILIDADE_DB_PATH", caminho_db)
 
     diagnostico = Diagnostico(
         nc=NaoConformidade(

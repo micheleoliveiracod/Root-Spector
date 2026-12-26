@@ -3,7 +3,7 @@
 Cenários passo a passo do ponto de vista do operador, cobrindo o fluxo
 principal e os desvios previstos pelos requisitos funcionais
 (`specs/requirements.md`). Rotas HTTP citadas em `docs/openapi.yaml`;
-diagrama do grafo em `docs/diagrama-fluxo.md`. UC1 usa o lote 11 do dataset
+diagrama do grafo em `docs/diagrama-fluxo.md`. UC1 usa o lote 611 do dataset
 de demonstração atual como exemplo concreto, roteiro completo de
 respostas em `docs/demo/gabarito-testes.md`.
 
@@ -14,19 +14,21 @@ respostas em `docs/demo/gabarito-testes.md`.
 **Ator:** Operador de processo/qualidade.
 **Pré-condições:** `data/biotecpredict.db` presente; ao menos um lote com
 `status='COMPLETED'`, `compliance_score` não nulo e classificação
-`WARNING`/`CRITICAL`; ao menos um provedor de LLM configurado e acessível.
+`WARNING`/`CRITICAL` ou risco diferente de `LOW_RISK`; ao menos um provedor de LLM configurado e acessível.
 **Requisitos relacionados:** RF1–RF10, RF12.
 
 1. O operador abre a aplicação (`GET /api/lotes`) e vê a lista de lotes,
    já classificada por risco, com os elegíveis destacados.
-2. Escolhe o lote 11, `WARNING` / `MEDIUM_RISK` / compliance_score 71.32
+2. Escolhe o lote 611, `WARNING` / `MEDIUM_RISK` / compliance_score 71.32
   , que tem `dissolved_oxygen` e `agitator_speed` fora da faixa aceitável
    (par correlacionado: menos agitação, menos transferência de oxigênio).
-3. O sistema (`POST /api/investigacoes/11/iniciar`) roda `preparar_contexto`
-   e apresenta a 1ª pergunta de contexto (categoria Máquina).
+3. O sistema (`POST /api/investigacoes/611/iniciar`) roda `preparar_contexto`
+   e apresenta a 1ª pergunta de contexto (categoria Método). Se já houver
+   investigação em andamento, retoma a pergunta pendente; se ela já
+   estiver concluída, abre a revisão (passo 8).
 4. O operador responde às 6 perguntas de Ishikawa (Método, Máquina,
    Material, Mão de obra, Meio ambiente, Medição), uma por vez, cada uma
-   via `POST /api/investigacoes/11/responder`, o histórico de parâmetros
+   via `POST /api/investigacoes/611/responder`, o histórico de parâmetros
    do lote permanece visível na tela durante todo o processo.
 5. Após a 6ª resposta, o sistema identifica a `categoria_principal`
    (Máquina, setpoint do inversor de frequência do agitador abaixo do
@@ -39,7 +41,7 @@ respostas em `docs/demo/gabarito-testes.md`.
    de tratativa (RAG + verificação de recorrência, Fase 2), grava o
    `Diagnostico` na tabela `relatorios`, e devolve
    `{status: "pronto_para_revisao"}`.
-8. O operador consulta `GET /api/investigacoes/11/revisao` e vê a cadeia
+8. O operador consulta `GET /api/investigacoes/611/revisao` e vê a cadeia
    completa (6 respostas Ishikawa + 5 porquês), a causa raiz sintetizada,
    a recomendação de tratativa e as fontes consultadas (Fase 2), e o link
    do relatório gravado. Ao pedir o relatório em PDF, o sistema gera o
@@ -65,8 +67,8 @@ respostas em `docs/demo/gabarito-testes.md`.
    resposta antes de qualquer envolvimento do LLM.
 3. O sistema devolve a **mesma pergunta**, com
    `erro: "Este tipo de resposta não é aceito."`, a investigação não
-   avança e a tentativa **não é contada** (tentativas ilimitadas nesta
-   camada).
+   avança. Na 5ª rejeição seguida da mesma pergunta, a API responde
+   `HTTP 429` e a investigação é encerrada; iniciar de novo começa do zero.
 4. O operador reformula e reenvia, volta ao fluxo principal (UC1, passo
    4 ou 6, conforme a fase).
 
@@ -87,8 +89,8 @@ pendente.
 2. `avaliar_informatividade` (nó LLM) julga a resposta como não
    informativa.
 3. **Se for a 1ª tentativa:** o sistema pede a mesma pergunta de novo
-   (mais uma chance, sem sinalizar erro explícito de conteúdo, apenas
-   repete a pergunta), contando como 1 tentativa registrada.
+   (mais uma chance), com o aviso de que a resposta parece pouco
+   específica, contando como 1 tentativa registrada.
 4. **Se for a 2ª tentativa** (ainda não informativa): o sistema registra
    as duas tentativas, sinaliza a não-informatividade no diagnóstico, e
    avança para a próxima pergunta mesmo assim, sem travar a investigação

@@ -1,37 +1,19 @@
-"""Diagnostico -> tabela `relatorios` (persistência, SQLite local ou
-Postgres quando `DATABASE_URL` estiver definida, mesma instância do
-checkpointer e do `eventos_log`) + PDF gerado sob demanda
-(root_cause_agent.reports.gerar_pdf), nunca salvo em disco. O registro em
-banco continua sendo a fonte de dados durável, usada tanto pela revisão
-da investigação quanto pela tool `consultar_recorrencia`
-(root_cause_agent/tools.py); o PDF é só uma representação de leitura,
-recriada a cada pedido (backend/main.py::relatorio_pdf), o clique em
-"Gerar relatório" no frontend."""
+"""Persistência do diagnóstico na tabela `relatorios` e geração do PDF."""
 
 from __future__ import annotations
 
 import io
-import os
-import sqlite3
+from contextlib import closing
 
 from jinja2 import Template
 from xhtml2pdf import pisa
 
-from root_cause_agent.config import OBSERVABILIDADE_DB_PATH
+from root_cause_agent import banco
 from root_cause_agent.models import Diagnostico
 
-_SQL_CRIAR_TABELA_RELATORIOS_SQLITE = """
+_DDL_RELATORIOS = """
 CREATE TABLE IF NOT EXISTS relatorios (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    batch_id INTEGER NOT NULL,
-    gerado_em TEXT NOT NULL,
-    diagnostico_json TEXT NOT NULL
-)
-"""
-
-_SQL_CRIAR_TABELA_RELATORIOS_POSTGRES = """
-CREATE TABLE IF NOT EXISTS relatorios (
-    id SERIAL PRIMARY KEY,
+    id {id},
     batch_id INTEGER NOT NULL,
     gerado_em TEXT NOT NULL,
     diagnostico_json TEXT NOT NULL
@@ -52,10 +34,8 @@ def _badge(valor: str) -> str:
     return _BADGE_CLASSE.get(valor, "neutral")
 
 
-# CSS restrito ao que o xhtml2pdf (motor puro Python, sem dependência de
-# sistema como o WeasyPrint exige) sabe renderizar: sem variáveis CSS, sem
-# @media, sem flexbox. Paleta fixa clara (papel impresso não tem "modo
-# escuro"), inspirada nos mesmos tons de frontend/src/styles/tokens.css.
+# CSS limitado ao que o xhtml2pdf suporta. autoescape impede que respostas
+# do operador injetem HTML no documento.
 _TEMPLATE_PDF = Template(
     """<html>
 <head>
@@ -87,11 +67,11 @@ _TEMPLATE_PDF = Template(
   <h1>Relatorio de causa raiz, lote {{ d.nc.batch_id }}</h1>
 
   {% set cls = d.nc.classification.value %}
-  {% set risco = d.nc.risk_prediction.value %}
+  {% set risco = d.nc.risk_prediction %}
   {% set fora_da_faixa = d.nc.parametros_fora_da_faixa | join(", ") or "nenhum" %}
   <p>
     <span class="badge badge-{{ badge(cls) }}">{{ cls }}</span>
-    <span class="badge badge-{{ badge(risco) }}">{{ risco }}</span>
+    {% if risco %}<span class="badge badge-{{ badge(risco) }}">{{ risco }}</span>{% endif %}
     <span class="muted">compliance_score={{ d.nc.compliance_score }}</span>
   </p>
   <p class="muted">Parametro(s) fora da faixa: {{ fora_da_faixa }}</p>
@@ -154,16 +134,14 @@ _TEMPLATE_PDF = Template(
   <p class="rodape">Gerado em {{ d.gerado_em }}</p>
 </body>
 </html>
-"""
+""",
+    autoescape=True,
 )
 _TEMPLATE_PDF.globals["badge"] = _badge
 
 
 def gerar_pdf(diagnostico: Diagnostico) -> bytes:
-    """Renderiza o Diagnostico em PDF, inteiramente em memória, sem tocar
-    disco -- chamada sob demanda (backend/main.py), não no fim automático
-    da investigação. Levanta ValueError se o xhtml2pdf reportar erro de
-    renderização."""
+    """Renderiza o diagnóstico em memória, sem gravar em disco."""
     buffer = io.BytesIO()
     resultado = pisa.CreatePDF(src=_TEMPLATE_PDF.render(d=diagnostico), dest=buffer)
     if resultado.err:
@@ -172,106 +150,29 @@ def gerar_pdf(diagnostico: Diagnostico) -> bytes:
 
 
 def salvar_relatorio(diagnostico: Diagnostico) -> int:
-    """Grava o Diagnostico como 1 registro na tabela `relatorios`, SQLite
-    local (OBSERVABILIDADE_DB_PATH) por padrão, Postgres, a mesma
-    instância do checkpointer e do `eventos_log`, quando `DATABASE_URL`
-    estiver definida -- única persistência do relatório; o PDF nunca é
-    salvo, só gerado sob demanda (ver gerar_pdf). Retorna o id do
-    registro criado."""
-    linha = (
-        diagnostico.nc.batch_id,
-        diagnostico.gerado_em.isoformat(),
-        diagnostico.model_dump_json(),
-    )
-    database_url = os.getenv("DATABASE_URL")
-    if database_url:
-        import psycopg
-
-        with psycopg.connect(database_url) as conn:
-            conn.execute(_SQL_CRIAR_TABELA_RELATORIOS_POSTGRES)
-            cursor = conn.execute(
-                "INSERT INTO relatorios (batch_id, gerado_em, diagnostico_json) "
-                "VALUES (%s, %s, %s) RETURNING id",
-                linha,
-            )
-            relatorio_id = cursor.fetchone()[0]
-            conn.commit()
-        return relatorio_id
-
-    OBSERVABILIDADE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(OBSERVABILIDADE_DB_PATH))
-    try:
-        conn.execute(_SQL_CRIAR_TABELA_RELATORIOS_SQLITE)
-        cursor = conn.execute(
-            "INSERT INTO relatorios (batch_id, gerado_em, diagnostico_json) VALUES (?, ?, ?)",
-            linha,
+    """Grava o diagnóstico e retorna o id do registro."""
+    with closing(banco.conectar()) as conn:
+        banco.criar_tabela(conn, _DDL_RELATORIOS)
+        cursor = banco.executar(
+            conn,
+            "INSERT INTO relatorios (batch_id, gerado_em, diagnostico_json) "
+            "VALUES (?, ?, ?) RETURNING id",
+            (
+                diagnostico.nc.batch_id,
+                diagnostico.gerado_em.isoformat(),
+                diagnostico.model_dump_json(),
+            ),
         )
-        conn.commit()
-        return cursor.lastrowid
-    finally:
-        conn.close()
+        return cursor.fetchone()["id"]
 
 
 def buscar_relatorio(relatorio_id: int) -> Diagnostico | None:
-    """Lê 1 registro da tabela `relatorios` pelo id -- usado pela rota
-    `GET /api/relatorios/{relatorio_id}` (backend/main.py), no lugar do
-    antigo `GET /reports/{arquivo}` estático. Devolve None se o id não
-    existir ou se a tabela ainda não tiver sido criada."""
-    database_url = os.getenv("DATABASE_URL")
-    if database_url:
-        import psycopg
-
-        try:
-            with psycopg.connect(database_url) as conn:
-                linha = conn.execute(
-                    "SELECT diagnostico_json FROM relatorios WHERE id = %s", (relatorio_id,)
-                ).fetchone()
-        except psycopg.errors.UndefinedTable:
-            return None
-        if linha is None:
-            return None
-        return Diagnostico.model_validate_json(linha[0])
-
-    if not OBSERVABILIDADE_DB_PATH.exists():
-        return None
-    conn = sqlite3.connect(str(OBSERVABILIDADE_DB_PATH))
-    try:
-        linha = conn.execute(
-            "SELECT diagnostico_json FROM relatorios WHERE id = ?", (relatorio_id,)
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    finally:
-        conn.close()
-    if linha is None:
-        return None
-    return Diagnostico.model_validate_json(linha[0])
+    linhas = banco.consultar(
+        "SELECT diagnostico_json FROM relatorios WHERE id = ?", (relatorio_id,)
+    )
+    return Diagnostico.model_validate_json(linhas[0]["diagnostico_json"]) if linhas else None
 
 
 def listar_relatorios() -> list[Diagnostico]:
-    """Lê todos os registros da tabela `relatorios` -- usado pela tool
-    `consultar_recorrencia` (tools.py) e pelo resumo diário
-    (resumo_diario.py), no lugar de varrer `reports/*.json` em disco.
-    Devolve lista vazia se a tabela ainda não tiver sido criada (processo
-    novo, nenhum relatório salvo ainda)."""
-    database_url = os.getenv("DATABASE_URL")
-    if database_url:
-        import psycopg
-
-        try:
-            with psycopg.connect(database_url) as conn:
-                linhas = conn.execute("SELECT diagnostico_json FROM relatorios").fetchall()
-        except psycopg.errors.UndefinedTable:
-            return []
-        return [Diagnostico.model_validate_json(linha[0]) for linha in linhas]
-
-    if not OBSERVABILIDADE_DB_PATH.exists():
-        return []
-    conn = sqlite3.connect(str(OBSERVABILIDADE_DB_PATH))
-    try:
-        linhas = conn.execute("SELECT diagnostico_json FROM relatorios").fetchall()
-    except sqlite3.OperationalError:
-        return []
-    finally:
-        conn.close()
-    return [Diagnostico.model_validate_json(linha[0]) for linha in linhas]
+    linhas = banco.consultar("SELECT diagnostico_json FROM relatorios ORDER BY id")
+    return [Diagnostico.model_validate_json(linha["diagnostico_json"]) for linha in linhas]

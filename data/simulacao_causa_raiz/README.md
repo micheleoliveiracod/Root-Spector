@@ -12,7 +12,7 @@ vários parâmetros descontrolados ao mesmo tempo.
 
 | Pasta | Propósito | Quem usa |
 |---|---|---|
-| [`backend/tests/fixtures/csv/`](../../backend/tests/fixtures/csv/) (14 arquivos em `control/`, mais `bugs/`, `rejected/`, `performance/`) | **Treino e validação dos métodos de cálculo** do próprio BiotecPredict — testar `ComplianceService`, `MLModel` e a API (pytest, Postman, E2E). Valores de score/classificação **travados e documentados** no README daquela pasta; alterar esses arquivos quebra CI. | Suite de testes do BiotecPredict |
+| [`backend/tests/fixtures/csv/`](https://github.com/micheleoliveiracod/Projeto-avaliativo-M1-2-BiotecPredict/tree/main/backend/tests/fixtures/csv) (14 arquivos em `control/`, mais `bugs/`, `rejected/`, `performance/`) | **Treino e validação dos métodos de cálculo** do próprio BiotecPredict — testar `ComplianceService`, `MLModel` e a API (pytest, Postman, E2E). Valores de score/classificação **travados e documentados** no README daquela pasta; alterar esses arquivos quebra CI. | Suite de testes do BiotecPredict |
 | **`datasets/simulacao_causa_raiz/`** (esta pasta) | **Simulação de lotes de produção** com causa-raiz fisicamente plausível, para um agente externo de IA praticar diagnóstico de causa-raiz sobre a saída do BiotecPredict (score, classificação, risco). Não é fixture de teste e não trava nenhum comportamento do backend. | Agente de causa-raiz (projeto externo) |
 
 Se você está mexendo no cálculo do BiotecPredict (`ComplianceService`, `MLModel`), a fonte da
@@ -52,21 +52,21 @@ Padrão real confirmado nas referências e usado para desenhar os desvios:
 
 ## Como os dados foram gerados
 
-Script: [`gerar_dataset.py`](gerar_dataset.py). Cada lote é uma série de leituras
+Script: [`gerar_dataset.py`](https://github.com/micheleoliveiracod/Projeto-avaliativo-M1-2-BiotecPredict/blob/main/datasets/simulacao_causa_raiz/gerar_dataset.py). Cada lote é uma série de leituras
 (`temperature, ph, dissolved_oxygen, pressure, agitator_speed`, mesmo schema aceito pelo
 `CSVProcessor` do BiotecPredict) que opera normal por um período, então o(s) sensor(es) da causa-
 raiz fazem uma transição rápida até um valor de desvio e **persistem** nele até o fim do lote —
 como uma falha real de equipamento que não se autocorrige sozinha. Isso é necessário porque o
-`MLModel.predict()` real usa a **média do lote inteiro** por sensor como feature (não linha a
-linha); um desvio que só aparece no fim do lote fica diluído na média e não é detectado — nada a
-ver com um método de cálculo diferente, é só desenhar o dado bruto de forma realista o bastante
-para o cálculo real do BiotecPredict, sem nenhuma alteração, conseguir enxergá-lo.
+`MLModel.predict()` só conta um sensor como fora quando **mais de 10% das leituras do lote** saem
+da faixa aceitável (até dezembro de 2026, usava a média do lote inteiro). Um desvio breve no fim do
+lote não altera o risco. As classes de risco dos 15 lotes são as mesmas nos dois critérios; a
+confiança das tabelas abaixo é a da medição original.
 
 O script **não implementa nenhum cálculo de score/classificação/risco** — isso é feito
 exclusivamente pelo código real e inalterado do BiotecPredict (`ComplianceService` e `MLModel`),
 o mesmo usado para validar os fixtures de `backend/tests/fixtures/csv/`.
 
-Para regenerar:
+Para regenerar, no repositório do BiotecPredict:
 
 ```bash
 python datasets/simulacao_causa_raiz/gerar_dataset.py

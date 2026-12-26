@@ -27,7 +27,7 @@ flowchart TD
         FP["formular_porque"]
     end
 
-    UF["usar_ferramenta\n(consultar_leituras_biosensor)"]
+    UF["usar_ferramenta\n(leituras do lote ou recorrência)"]
 
     FPI -- "chamou a tool" --> UF
     FPI -- "pergunta pronta" --> PO
@@ -47,17 +47,17 @@ flowchart TD
     OA["orquestrar_analise\n(identifica categoria_principal)"] --> FP
     OA -- "fan-out, Fase 2" --> PBR
 
-    PBR["pre_busca_rag\n(Fase 2)"] --> RT
+    PBR["pre_busca_rag\n(Fase 2)"] -. "candidatos_rag, pelo estado" .-> RT
     GCR["gerar_causa_raiz"] --> RT
-    RT["recomendar_tratativa\n(Fase 2, join)"] --> Fim(["tabela relatorios"])
+    RT["recomendar_tratativa\n(Fase 2)"] --> Fim(["tabela relatorios"])
 
     classDef workflow fill:#cfe8ff,stroke:#2f6fb3,color:#1a1a1a
     classDef agentic fill:#e3d4fa,stroke:#7c4dbd,color:#1a1a1a
     classDef tool fill:#ffe8b3,stroke:#c98a1f,color:#1a1a1a
     classDef human fill:#d3f2d6,stroke:#3f9142,color:#1a1a1a
 
-    class PC workflow
-    class FPI,AI,OA,FP,GCR,PBR,RT agentic
+    class PC,PBR workflow
+    class FPI,AI,OA,FP,GCR,RT agentic
     class UF tool
     class PO human
 ```
@@ -73,9 +73,12 @@ resposta final e o roteamento (`rotear_apos_avaliar`) segue para a próxima
 categoria, para `orquestrar_analise` (Ishikawa completo), para o próximo
 porquê, ou para `gerar_causa_raiz` (5º porquê concluído). A partir de
 `orquestrar_analise` (Fase 2), `pre_busca_rag` roda em paralelo com o loop
-dos 5 Porquês (não depende dele, só da `categoria_principal`); os dois
-ramos convergem em `recomendar_tratativa`, que também pode chamar a tool
-`consultar_recorrencia`, antes de o `Diagnostico` ser gravado.
+dos 5 Porquês (não depende dele, só da `categoria_principal`) e grava
+`candidatos_rag` no estado. A linha tracejada não é uma aresta do grafo:
+`recomendar_tratativa` vem apenas depois de `gerar_causa_raiz` e lê os
+candidatos do estado. Uma aresta direta dispararia o nó antes do fim dos 5
+Porquês, ainda sem diagnóstico. Esse nó também pode consultar a recorrência
+(`consultar_recorrencia`) antes de o `Diagnostico` ser gravado.
 
 ## 2. Sequência operador ↔ frontend ↔ backend ↔ agente
 
@@ -86,20 +89,40 @@ sequenceDiagram
     participant API as backend/main.py
     participant G as Grafo (checkpointer SQLite/Postgres)
 
-    Operador->>FE: escolhe um lote elegível (WARNING/CRITICAL)
+    Operador->>FE: escolhe um lote elegível (WARNING/CRITICAL ou risco diferente de LOW_RISK)
     FE->>API: POST /api/investigacoes/{batch_id}/iniciar
-    API->>G: invoke({batch_id}, thread_id=batch_id)
-    G-->>API: interrupt(), 1ª pergunta (Ishikawa, categoria 1/6)
-    API-->>FE: {thread_id, fase, categoria, pergunta, nc}
+    alt lote inexistente ou não concluído
+        API-->>FE: HTTP 404
+    else lote não elegível ou sem leituras
+        API-->>FE: HTTP 422
+    else lote ainda em processamento por outra requisição
+        API-->>FE: HTTP 409
+    else investigação concluída
+        API-->>FE: {status: "pronto_para_revisao"}
+    else investigação em andamento
+        API->>G: lê o checkpoint
+        G-->>API: pergunta pendente
+        API-->>FE: {thread_id, fase, pergunta, nc}
+    else nova investigação
+        API->>G: invoke({batch_id}, thread_id=batch_id)
+        G-->>API: interrupt(), 1ª pergunta (Ishikawa, categoria 1/6)
+        API-->>FE: {thread_id, fase, categoria, pergunta, nc}
+    end
     FE-->>Operador: pergunta + histórico de parâmetros do lote
 
     loop até 11 perguntas (6 Ishikawa + 5 Porquês)
         Operador->>FE: responde
         FE->>API: POST /api/investigacoes/{thread_id}/responder
         API->>G: invoke(Command(resume=resposta))
-        alt resposta vazia ou evasiva (Camada 1)
+        alt resposta vazia, evasiva ou longa demais (Camada 1)
             G-->>API: interrupt() de novo, mesma pergunta
             API-->>FE: {..., erro: "Este tipo de resposta não é aceito."}
+        else 5ª rejeição seguida na mesma pergunta
+            G-->>API: LimiteTentativasExcedidoError
+            API-->>FE: HTTP 429, investigação encerrada
+        else pouco informativa, 1ª tentativa (Camada 2)
+            G-->>API: interrupt() de novo, mesma pergunta
+            API-->>FE: {..., erro: "Essa resposta parece pouco específica..."}
         else próxima pergunta
             G-->>API: interrupt(), próxima pergunta
             API-->>FE: {thread_id, fase, pergunta, ...}
@@ -124,8 +147,8 @@ sequenceDiagram
     end
 ```
 
-**Nota (falha de LLM):** se todos os provedores configurados (Gemini →
-Groq → Anthropic → OpenAI) falharem, `iniciar`/`responder`/`ajustar`
+**Nota (falha de LLM):** se todos os provedores configurados (Groq →
+Gemini → Anthropic → OpenAI) falharem, `iniciar`/`responder`/`ajustar`
 capturam `FalhaLLMError` e devolvem `HTTP 503` com "Serviço de IA
 indisponível, recarregue a página.", o checkpoint do `thread_id`
 permanece pausado no último ponto bem-sucedido (nenhum progresso é

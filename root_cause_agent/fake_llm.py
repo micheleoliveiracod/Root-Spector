@@ -1,9 +1,4 @@
-"""Provedor de LLM fake, determinístico -- ativado só quando
-`LLM_PROVIDER=fake` (ver config.py::get_llm()). Usado pela suíte E2E
-(tests/e2e/, local e CI) e pelos testes automatizados, pra rodar o fluxo
-completo sem depender de rede nem de uma chave de API real -- nunca é o
-padrão, só entra em cena se explicitamente configurado.
-"""
+"""LLM determinístico e sem rede, ativado por `LLM_PROVIDER=fake`."""
 
 from __future__ import annotations
 
@@ -40,14 +35,7 @@ class _FakeBound:
         self._tools = tools or []
 
     def invoke(self, mensagens):
-        # A única decisão agêntica de verdade que o fake precisa simular:
-        # recomendar_tratativa (nodes.py) vincula só consultar_recorrencia
-        # (nunca junto de outra tool) e decide o resto do fluxo a partir de
-        # tool_calls estar presente ou não -- o fake sempre "decide" chamar,
-        # cobrindo esse ramo nos testes automatizados sem precisar de rede.
-        # formular_pergunta_ishikawa/formular_porque vinculam TOOLS
-        # (consultar_leituras_biosensor) e continuam nunca recebendo
-        # tool_calls do fake, como antes.
+        # Cobre o ramo em que o LLM decide consultar a recorrência.
         nomes = {getattr(t, "name", None) for t in self._tools}
         if "consultar_recorrencia" in nomes:
             return AIMessage(
@@ -68,9 +56,7 @@ class _FakeStructured:
 
 
 class FakeChatModel:
-    """Substitui um ChatModel real -- suporta a mesma interface usada em
-    nodes.py (bind_tools/with_structured_output/invoke), sempre com
-    respostas determinísticas e sem nunca chamar rede."""
+    """Interface mínima de ChatModel usada pelos nós."""
 
     def bind_tools(self, tools):
         return _FakeBound(tools)

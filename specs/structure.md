@@ -23,8 +23,14 @@ Essa separação é o que permite reusar o motor do agente em outro contexto
 │   ├── models.py         # Pydantic: NaoConformidade, RespostaIshikawa, PorQue,
 │   │                      # CategoriaAnalise, CategoriaDescartada, CicloAnterior, Diagnostico
 │   ├── state.py           # AgentState (TypedDict) + CATEGORIAS_ISHIKAWA_ORDEM
-│   ├── config.py           # .env, get_llm() (fallback Groq→Gemini→Anthropic→OpenAI, Fase 2),
-│   │                        # carga do YAML de regras, caminhos dos .db, logging estruturado
+│   ├── erros.py            # exceções do agente, traduzidas para HTTP em backend/main.py
+│   ├── config.py           # .env, carga do YAML de regras, caminhos dos .db
+│   ├── lotes.py            # leitura do banco do BiotecPredict, somente leitura
+│   ├── avaliacao.py        # classificação, métricas de sensor, elegibilidade dos lotes
+│   ├── banco.py            # acesso ao banco do agente (SQLite ou Postgres)
+│   ├── observabilidade.py  # logging estruturado e callback de chamadas ao LLM
+│   ├── llm.py              # get_llm() (fallback Groq→Gemini→Anthropic→OpenAI, Fase 2)
+│   ├── investigacao.py     # ciclo da investigação: iniciar, retomar, responder, ajustar
 │   ├── tools.py              # consultar_leituras_biosensor (batch_id via InjectedState,
 │   │                          # datas validadas); validar_resposta_operador (Camada 1);
 │   │                          # consultar_recorrencia (Fase 2)
@@ -33,7 +39,7 @@ Essa separação é o que permite reusar o motor do agente em outro contexto
 │   ├── nodes.py                # preparar_contexto, formular_pergunta_ishikawa,
 │   │                            # orquestrar_analise, formular_porque, perguntar_operador,
 │   │                            # avaliar_informatividade, gerar_causa_raiz, pre_busca_rag,
-│   │                            # recomendar_tratativa (Fase 2); FalhaLLMError
+│   │                            # recomendar_tratativa (Fase 2)
 │   ├── graph.py                 # monta e compila o StateGraph com checkpointer (SQLite local
 │   │                             # ou Postgres, conforme DATABASE_URL, Fase 2)
 │   ├── reports.py                # Diagnostico -> tabela relatorios (SQLite/Postgres, Fase 2) + PDF sob demanda (Jinja2 + xhtml2pdf)
@@ -41,8 +47,9 @@ Essa separação é o que permite reusar o motor do agente em outro contexto
 │
 ├── backend/                          # FastAPI -- camada web, depende de root_cause_agent
 │   ├── __init__.py
+│   ├── guardrails.py                    # limite de taxa, X-API-Key e CORS (Fase 2)
 │   └── main.py                          # app FastAPI: lotes, investigação, ajuste, relatório,
-│                                          # resumo diário; guardrails de rate limit + X-API-Key (Fase 2)
+│                                          # resumo diário; tradução de erros para HTTP
 │
 ├── frontend/                       # React + TypeScript + Vite, única tela, sem router
 │   ├── DESIGN.md                       # tokens, tipografia, padrões de layout do design system
@@ -68,8 +75,10 @@ Essa separação é o que permite reusar o motor do agente em outro contexto
 │                                    # (trocar este arquivo adapta o agente a outro setor)
 │
 ├── data/
-│   ├── biotecpredict.db                # NUNCA versionado -- montado a partir de simulacao_causa_raiz/
+│   ├── biotecpredict.db                # versionado (sintético) -- montado a partir de simulacao_causa_raiz/
+│   ├── base_conhecimento/              # 11 documentos usados pelo RAG (Fase 2)
 │   ├── checkpoints.db                  # NUNCA versionado -- estado do LangGraph em runtime (gerado)
+│   ├── observabilidade.db              # NUNCA versionado -- eventos_log e relatorios (gerado)
 │   └── simulacao_causa_raiz/           # dataset curado versionado: 15 lotes (5 ideais + 10 com desvio)
 │       ├── README.md                      # causa raiz + parâmetro(s) afetado(s) de cada cenário
 │       └── csv/                             # 1 arquivo por lote (leituras brutas, sem score/classificação)
@@ -81,6 +90,8 @@ Essa separação é o que permite reusar o motor do agente em outro contexto
 │   ├── test_graph.py
 │   ├── test_config.py                  # fallback de LLM (mockado, ver specs/tech.md)
 │   ├── test_backend.py                 # rotas do backend/ + contrato OpenAPI
+│   ├── test_investigacao.py            # retomada, limites e falhas do ciclo
+│   ├── test_*.py                       # RAG, observabilidade, governança, recorrência etc.
 │   └── e2e/                            # Playwright -- pacote Node próprio, E2E local + CI
 │       ├── playwright.config.ts             # webServer: sobe backend + frontend automaticamente
 │       └── tests/
@@ -89,10 +100,7 @@ Essa separação é o que permite reusar o motor do agente em outro contexto
 ├── reports/                          # não usado em runtime desde a Fase 2 (Diagnostico persiste na
 │                                      # tabela relatorios, PDF sempre sob demanda); só .gitkeep versionado
 │
-├── scripts/
-│   └── setup_github.py               # administração do GitHub (labels, milestones, issues,
-│                                      # branches vazias, board), não faz parte do agente em
-│                                      # execução, ver specs/gitflow.md e docs/gitflow.md
+├── scripts/                         # administração do GitHub (labels, milestones, issues, board)
 │
 ├── specs/                            # contexto permanente do projeto (este diretório)
 │   ├── product.md                       # visão de produto, problema, solução, escopo
@@ -108,22 +116,24 @@ Essa separação é o que permite reusar o motor do agente em outro contexto
 │   ├── cenarios-de-uso.md            # cenários de uso passo a passo (fluxo principal + erro/ajuste)
 │   ├── diagrama-fluxo.md             # diagramas Mermaid: grafo LangGraph + sequência HTTP
 │   ├── openapi.yaml                  # contrato da API, gerado a partir do schema real do FastAPI
-│   ├── prompts.md                    # registro cronológico dos prompts/decisões do projeto
-│   ├── gitflow.md                    # plano operacional: milestones, branches, issues, status
-│   ├── apresentacao.md               # fonte em markdown (problema/agente/entrada/saída/ferramenta/fluxo)
-│   ├── apresentacao.html             # versão navegável em HTML (2 slides, mesmo conteúdo)
 │   ├── mapeamento-processo.html      # mapa BPMN do processo (Fase 1 implementada + Fase 2 roadmap)
 │   ├── fluxo-tecnico-agente.html     # fluxo técnico do agente (grafo, interrupt/checkpointer)
+│   ├── prompts.md                    # registro cronológico dos prompts/decisões do projeto
+│   ├── gitflow.md                    # plano operacional: milestones, branches, issues, status
+│   ├── apresentacao.md / .html       # slides da Fase 1
 │   ├── checklist-fluxo.html          # checklist visual do rubric
+│   ├── fase02/                       # evidências de QA, DevOps e low-code
 │   └── demo/                         # screenshots de demonstração + gabarito-testes.md (roteiro de
 │                                      # respostas prontas pra testar os lotes elegíveis do dataset atual)
 │
 ├── .github/
 │   └── workflows/
-│       └── ci.yml                    # lint (ruff) + testes (pytest), develop/release/PRs
+│       └── ci.yml                    # ruff + pytest + Vitest + Playwright (push e PR em develop)
 │
 ├── .dockerignore
 ├── .env.example
+├── .venv.example                    # passos para criar o ambiente virtual
+├── CLAUDE.md                        # orientações para agentes de código
 ├── .gitignore
 ├── pyproject.toml
 └── README.md
@@ -144,11 +154,18 @@ sem precisar de camadas completas de Clean Architecture (RNF5).
 |---|---|---|
 | `models.py` | Schemas | Contratos de entrada/saída (Pydantic) |
 | `state.py` | Estado | `AgentState`, memória compartilhada do grafo |
-| `config.py` | Configuração | `.env`, seleção/fallback de LLM, YAML de regras |
+| `erros.py` | Exceções | Falhas do domínio, sem dependência de HTTP |
+| `config.py` | Configuração | `.env`, YAML de regras e caminhos dos bancos |
+| `lotes.py` | Leitura | Consultas ao banco do BiotecPredict, somente leitura |
+| `avaliacao.py` | Regras | Classificação, parâmetros fora da faixa e elegibilidade |
+| `banco.py` | Persistência | Conexão e consultas em SQLite ou Postgres |
+| `observabilidade.py` | Observabilidade | Logging estruturado e registro das chamadas ao LLM |
+| `llm.py` | Provedor | Seleção e fallback de LLM |
+| `investigacao.py` | Ciclo | Iniciar, retomar, responder, ajustar e concluir |
 | `tools.py` | Ferramenta + validação | Consulta a biosensor; validação determinística da resposta do operador |
 | `nodes.py` | Nós do grafo | Lógica determinística + agêntica de cada etapa |
 | `graph.py` | Grafo | Monta/compila o `StateGraph` com checkpointer |
-| `reports.py` | Saída | Serialização do `Diagnostico` em JSON/HTML |
+| `reports.py` | Saída | `Diagnostico` em JSON na tabela `relatorios` e PDF sob demanda |
 | `main.py` | Harness | Execução não-interativa do grafo, usada pelos testes |
 
 ### `backend/`
@@ -171,11 +188,10 @@ chaves), sem tocar em `root_cause_agent/`.
 
 ### `data/`
 
-`biotecpredict.db` (a entrada da aplicação) e `checkpoints.db` (estado do
-LangGraph em runtime) nunca são versionados. `simulacao_causa_raiz/` é a
-exceção, dataset curado e **versionado** (CSVs + README com a causa raiz
-de cada cenário), fonte a partir da qual o `biotecpredict.db` local é
-montado (colocado manualmente, mesma pasta), ver `specs/design.md` §
+`biotecpredict.db` (a entrada da aplicação) é **versionado** por conter só
+dados sintéticos e precisar embarcar no deploy. `checkpoints.db` e
+`observabilidade.db`, gerados em runtime, nunca são. `simulacao_causa_raiz/`
+é o dataset de origem (CSVs + README com a causa raiz de cada cenário), ver `specs/design.md` §
 Estratégia de dados.
 
 ### `tests/`
@@ -201,10 +217,10 @@ local e no CI (`.github/workflows/ci.yml`, job `e2e`).
 
 Distinção deliberada: `specs/` é contexto **estável** (visão de produto,
 stack, estrutura, requisitos, arquitetura, convenções), muda pouco depois
-de definido. `docs/` é acompanhamento **vivo** do projeto (histórico de
-prompts, status de milestones/branches/issues), muda a cada sessão de
-trabalho. `specs/gitflow.md` define a convenção; `docs/gitflow.md` aplica
-essa convenção ao plano concreto desta entrega.
+de definido. `docs/` reúne
+os guias da versão atual e as evidências do desenvolvimento (prompts,
+planejamento, slides, QA e DevOps). `specs/gitflow.md` define a convenção;
+`docs/gitflow.md` aplica essa convenção ao plano concreto da entrega.
 
 ---
 
@@ -220,7 +236,5 @@ essa convenção ao plano concreto desta entrega.
 ---
 
 **Versão**: 1.0.0
-**Status**: agente, backend, frontend e testes (pytest + Vitest + Playwright)
-implementados e verificados localmente, inclusive via `deploy/` (Docker).
-M2 a M5 commitados e mergeados em `develop` via PR; `release/v1.0-entrega`
-em andamento (ver `docs/gitflow.md`).
+**Status**: Fases 1 e 2 implementadas; versão atual verificada localmente e em
+Docker (pytest, Vitest e Playwright).

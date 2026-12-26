@@ -12,10 +12,18 @@ interface Props {
 export function PerguntaAtual({ pergunta, onResponder, processando }: Props) {
   const [resposta, setResposta] = useState("");
 
+  const [perguntaExibida, setPerguntaExibida] = useState(pergunta);
+
+  // Limpa só quando chega outra pergunta: em caso de falha, o texto é preservado.
+  // Feito na renderização, e não em um efeito, para não apagar o que já foi digitado.
+  if (pergunta !== perguntaExibida) {
+    setPerguntaExibida(pergunta);
+    setResposta("");
+  }
+
   function enviar() {
     if (!resposta.trim()) return;
     onResponder(resposta);
-    setResposta("");
   }
 
   return (
@@ -28,6 +36,7 @@ export function PerguntaAtual({ pergunta, onResponder, processando }: Props) {
         </p>
         <h2>{pergunta.fase === "ishikawa" ? "Mapeamento Ishikawa" : "5 Porquês"}</h2>
       </div>
+      {pergunta.aviso && <p className="alert alert--warn">{pergunta.aviso}</p>}
       {pergunta.erro && <p className="alert alert--critical">{pergunta.erro}</p>}
 
       <h3>Parâmetros do lote {pergunta.nc.batch_id}</h3>

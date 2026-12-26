@@ -1,6 +1,4 @@
-// Mapeia classification/risk_prediction pro tom "semáforo" certo (sempre
-// pastel, ver src/styles/tokens.css) -- um único lugar pra essa regra, os
-// componentes só chamam badgeClass() ou estadoLote().
+// Mapeamento único dos valores da API para o tom visual.
 const MAPA: Record<string, string> = {
   ACCEPTABLE: "badge--ok",
   LOW_RISK: "badge--ok",
@@ -15,11 +13,8 @@ export function badgeClass(valor: string): string {
 }
 
 export interface EstadoLote {
-  /** classe do .estado, ex. "estado--critical" */
   classe: string;
-  /** a palavra do estado, em português, para quem não conhece o código técnico */
   rotulo: string;
-  /** o que o operador deve fazer diante desse estado */
   acao: string;
 }
 
@@ -32,10 +27,15 @@ const MAPA_ESTADO: Record<string, EstadoLote> = {
   LOW_RISK: { classe: "estado--ok", rotulo: "Aceitável", acao: "Seguir o processo" },
 };
 
-/** Traduz um código técnico (classification ou risk_prediction) para o
- * estado que o operador vê: palavra, ação e classe visual. Valor não
- * mapeado cai em "Sem classificação", à espera do sistema. */
-export function estadoLote(valor: string): EstadoLote {
+const SEM_PREDICAO: EstadoLote = {
+  classe: "estado--neutral",
+  rotulo: "Sem predição",
+  acao: "Avaliar antes de liberar",
+};
+
+/** Estado exibido ao operador para um código técnico. Nulo indica predição que falhou. */
+export function estadoLote(valor: string | null): EstadoLote {
+  if (valor === null) return SEM_PREDICAO;
   return (
     MAPA_ESTADO[valor] ?? {
       classe: "estado--neutral",

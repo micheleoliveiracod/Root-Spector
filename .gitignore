@@ -49,3 +49,12 @@ tests/e2e/.cache/
 
 # material de avaliação da disciplina, não faz parte do código do projeto
 escopo-avaliacao/
+
+# segredos e certificados: só os exemplos são versionados
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.log

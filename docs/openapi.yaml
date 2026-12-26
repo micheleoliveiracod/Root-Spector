@@ -12,11 +12,9 @@ paths:
       - lotes
       summary: Listar lotes classificados pelo BiotecPredict
       description: Lê `batches` (status COMPLETED, compliance_score não nulo) e devolve
-        cada lote com `classification` recalculada, `elegivel` (WARNING/CRITICAL de
-        `classification`, ou `risk_prediction` diferente de LOW_RISK, ou parâmetro
-        de biosensor fora da faixa) e `parametros_fora_da_faixa` (calculado a partir
-        de `sensor_readings`, vazio quando os dois primeiros sinais já indicam que
-        está tudo bem).
+        cada lote com `classification` recalculada, `elegivel` (`classification` WARNING/CRITICAL
+        ou `risk_prediction` diferente de LOW_RISK) e `parametros_fora_da_faixa` (calculado
+        a partir de `sensor_readings` só para os elegíveis; vazio nos demais).
       operationId: listar_lotes_api_lotes_get
       responses:
         '200':
@@ -32,7 +30,11 @@ paths:
       description: 'Cria/retoma o `thread_id` (= `batch_id`) e roda o grafo até o
         primeiro `interrupt()`. Resposta: `{thread_id, fase: ''ishikawa'', categoria,
         pergunta, nc: {...}}`. Devolve 503 (''Serviço de IA indisponível, recarregue
-        a página.'') se todos os provedores de LLM configurados falharem.'
+        a página.'') se todos os provedores de LLM configurados falharem, 404 se o
+        lote não existir ou não estiver concluído, 422 se ele não for elegível ou
+        não tiver leituras e 409 se o lote ainda estiver sendo processado. Uma investigação
+        em andamento é retomada na pergunta pendente; uma concluída devolve `{thread_id,
+        status: ''pronto_para_revisao''}`.'
       operationId: iniciar_investigacao_api_investigacoes__batch_id__iniciar_post
       parameters:
       - name: batch_id
@@ -66,7 +68,10 @@ paths:
         os provedores de LLM configurados falharem, ou 429 (''Limite de respostas
         rejeitadas atingido para esta pergunta, investigação encerrada.'') se o limite
         de respostas rejeitadas pela Camada 1 de validação for excedido (guardrail,
-        ver root_cause_agent/nodes.py::MAX_TENTATIVAS_CAMADA_1).'
+        ver root_cause_agent/nodes.py::MAX_TENTATIVAS_CAMADA_1). Devolve 400 se a
+        investigação não tiver sido iniciada e 409 se o lote ainda estiver sendo processado.
+        Após um 503, o reenvio substitui a resposta ainda não avaliada; se ela já
+        estava registrada, é mantida e a resposta traz o campo `aviso`.'
       operationId: responder_api_investigacoes__thread_id__responder_post
       parameters:
       - name: thread_id
@@ -160,7 +165,7 @@ paths:
       description: Move o diagnóstico atual para `ciclos_anteriores` (auditoria, nunca
         sobrescrito) e reinicia o grafo para o mesmo `batch_id`, devolvendo a 1ª pergunta
         do novo ciclo Ishikawa (mesmo formato de `iniciar`). Devolve 400 se não houver
-        diagnóstico em revisão.
+        diagnóstico em revisão e 409 se o lote ainda estiver sendo processado.
       operationId: ajustar_api_investigacoes__thread_id__ajustar_post
       parameters:
       - name: thread_id
@@ -222,8 +227,7 @@ paths:
       summary: Consultar o relatório JSON gravado no banco
       description: Devolve o `Diagnostico` completo gravado na tabela `relatorios`
         (reports.py::salvar_relatorio), pelo id devolvido em `relatorio.json` (rota
-        de revisão) ou em `link_relatorio_pdf` do resumo diário. Devolve 404 se o
-        id não existir.
+        de revisão). Devolve 404 se o id não existir.
       operationId: obter_relatorio_api_relatorios__relatorio_id__get
       parameters:
       - name: relatorio_id

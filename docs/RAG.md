@@ -127,7 +127,7 @@ está correto e operacional para o volume atual da base de conhecimento.
 
 O armazenamento tem dois backends, no mesmo padrão dual já usado pelo
 checkpointer do grafo (`graph.py::_criar_checkpointer`) e pelo log
-estruturado em banco (`config.py::_HandlerBancoDeDados`): local por
+estruturado em banco (`observabilidade.py::HandlerBancoDeDados`): local por
 padrão, Postgres quando `DATABASE_URL` estiver definida. A escolha é
 feita em `_vector_store()` (`root_cause_agent/rag.py`), decorada com
 `functools.lru_cache`, mesmo padrão de cache já usado por

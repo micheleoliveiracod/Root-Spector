@@ -1,4 +1,4 @@
-"""Teste básico: config.py::get_llm() monta a cadeia de fallback Groq ->
+"""Teste básico: llm.py::get_llm() monta a cadeia de fallback Groq ->
 Gemini -> Anthropic -> OpenAI corretamente conforme as chaves presentes
 no ambiente (mockadas, nunca uma chamada real). Cobre pelo menos: só Groq
 configurado (sem fallback), Groq+Gemini (os 2 provedores gratuitos),
@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import pytest
 
-from root_cause_agent.config import get_llm
+from root_cause_agent import config
+from root_cause_agent.llm import get_llm
 from root_cause_agent.nodes import FalhaLLMError, _invocar_ou_falhar
 
 
@@ -27,7 +28,7 @@ class _FakeChatModel:
 
     def with_config(self, **kwargs):
         # get_llm() sempre encadeia with_config() por cima (Fase 2,
-        # observabilidade, ver config.py::_CallbackObservabilidadeLLM) --
+        # observabilidade, ver observabilidade.py::CallbackObservabilidadeLLM) --
         # devolve self, não um wrapper, pra preservar as asserções de
         # identidade (`llm is criados[0]`) já usadas por estes testes.
         return self
@@ -36,7 +37,7 @@ class _FakeChatModel:
 def _patch_init_chat_model(mocker):
     criados: list[_FakeChatModel] = []
 
-    def fake_init(model, model_provider):
+    def fake_init(model, model_provider, callbacks):
         modelo = _FakeChatModel(model_provider)
         criados.append(modelo)
         return modelo
@@ -130,3 +131,24 @@ def test_falha_llm_error_preserva_a_excecao_original_via_cause():
         assert exc.__cause__ is original
     else:
         pytest.fail("FalhaLLMError não foi levantada")
+
+
+def test_principal_sem_chave_da_lugar_ao_fallback(monkeypatch):
+    """Usa os construtores reais: criar o modelo não acessa a rede."""
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "chave-fake")
+
+    assert type(get_llm()).__name__ == "ChatGoogleGenerativeAI"
+
+
+def test_sem_nenhuma_chave_levanta_falha_llm_error(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    with pytest.raises(FalhaLLMError):
+        get_llm()
+
+
+def test_caminho_em_branco_usa_o_arquivo_padrao(monkeypatch):
+    monkeypatch.setenv("BIOTECPREDICT_DB_PATH", "")
+
+    assert config._caminho("BIOTECPREDICT_DB_PATH", "x.db") == config.REPO_ROOT / "data" / "x.db"

@@ -1,29 +1,25 @@
-"""Nós do grafo LangGraph -- implementam Ishikawa (6 categorias) seguido de
-5 Porquês, ambos em conversa com o operador (human-in-the-loop). Ver
-specs/design.md para o fluxo completo.
-"""
+"""Nós do grafo: Ishikawa, 5 Porquês, síntese e pausas para o operador."""
 
 from __future__ import annotations
 
 import logging
-import sqlite3
 from datetime import UTC, datetime
 
 from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage
 from langgraph.types import interrupt
 from pydantic import BaseModel
 
-from root_cause_agent.config import DB_PATH, get_llm
+from root_cause_agent.avaliacao import montar_nao_conformidade
+from root_cause_agent.config import carregar_regras_setor
+from root_cause_agent.erros import FalhaLLMError, LimiteTentativasExcedidoError
+from root_cause_agent.llm import get_llm
 from root_cause_agent.models import (
     CategoriaAnalise,
     CategoriaDescartada,
-    Classification,
     Diagnostico,
-    MetricaSensor,
     NaoConformidade,
     PorQue,
     RespostaIshikawa,
-    RiskPrediction,
 )
 from root_cause_agent.rag import buscar_candidatos
 from root_cause_agent.state import CATEGORIAS_ISHIKAWA_ORDEM, AgentState
@@ -35,30 +31,28 @@ from root_cause_agent.tools import (
     validar_resposta_operador,
 )
 
-PARAMETROS_BIOSENSOR = ["temperature", "ph", "dissolved_oxygen", "pressure", "agitator_speed"]
-
-# Guardrail (Fase 2, governança, ver specs/fase02/design.md § Governança):
-# limite de respostas rejeitadas pela Camada 1 (validar_resposta_operador)
-# para uma única pergunta. Sem esse limite, um operador ou um cliente
-# automatizado poderia manter a investigação presa indefinidamente numa
-# mesma pergunta, mandando resposta inválida repetidas vezes -- cada
-# tentativa não custa chamada de LLM, mas ainda assim consome uma
-# investigação inteira sem nunca progredir.
+TOTAL_PORQUES = 5
 MAX_TENTATIVAS_CAMADA_1 = 5
+MAX_TENTATIVAS_CAMADA_2 = 2
 
 
-class FalhaLLMError(Exception):
-    """Levantada quando get_llm() falha mesmo depois de esgotar toda a
-    cadeia de fallback configurada (Gemini -> Anthropic -> OpenAI). A API
-    (backend/main.py) traduz isso em HTTP 503 -- ver specs/design.md §
-    Tratamento de falha na chamada ao LLM."""
+# Esquemas de saída estruturada. Nomes e campos fazem parte do que o LLM recebe.
+class _Analise(BaseModel):
+    categoria_principal: CategoriaAnalise
+    categorias_descartadas: list[CategoriaDescartada]
 
 
-class LimiteTentativasExcedidoError(Exception):
-    """Levantada quando o operador (ou um cliente automatizado) excede
-    MAX_TENTATIVAS_CAMADA_1 respostas rejeitadas pela Camada 1 de validação
-    para uma única pergunta. A API (backend/main.py) traduz isso em HTTP
-    429 -- ver specs/fase02/design.md § Governança."""
+class _CausaRaiz(BaseModel):
+    causa_raiz: str
+    narrativa: str
+
+
+class _Recomendacao(BaseModel):
+    recomendacao_tratativa: str
+
+
+class _Julgamento(BaseModel):
+    informativa: bool
 
 
 def _invocar_ou_falhar(fn, *args, **kwargs):
@@ -66,6 +60,16 @@ def _invocar_ou_falhar(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except Exception as exc:
         raise FalhaLLMError(str(exc)) from exc
+
+
+def _mensagens(instrucao: str, contexto: str) -> list:
+    return [SystemMessage(content=instrucao), HumanMessage(content=contexto)]
+
+
+def _estruturar(esquema: type[BaseModel], instrucao: str, contexto: str):
+    return _invocar_ou_falhar(
+        get_llm().with_structured_output(esquema).invoke, _mensagens(instrucao, contexto)
+    )
 
 
 def _resumo_nc(nc: NaoConformidade) -> str:
@@ -76,116 +80,37 @@ def _resumo_nc(nc: NaoConformidade) -> str:
     )
     return (
         f"Lote {nc.batch_id}, classificação {nc.classification.value} "
-        f"(compliance_score={nc.compliance_score}, risk_prediction={nc.risk_prediction.value}). "
+        f"(compliance_score={nc.compliance_score}, "
+        f"risk_prediction={nc.risk_prediction or 'indisponível'}). "
         f"Parâmetro(s) fora da faixa: {fora_da_faixa}. Métricas: {metricas}."
     )
 
 
 def _limpar_mensagens(state: AgentState) -> list:
-    return [RemoveMessage(id=m.id) for m in state["messages"]]
+    return [RemoveMessage(id=m.id) for m in state.get("messages", [])]
 
 
-def _fase_atual(state: AgentState) -> str:
-    return "ishikawa" if state["categoria_principal"] is None else "porques"
+def _em_ishikawa(state: AgentState) -> bool:
+    return state["categoria_principal"] is None
 
 
 def _progresso_pergunta(state: AgentState) -> dict:
-    """Info de progresso mostrada ao operador junto da pergunta -- em qual
-    das 6 categorias do Ishikawa ou qual dos 5 Porquês ele está."""
-    fase = _fase_atual(state)
-    if fase == "ishikawa":
+    if _em_ishikawa(state):
         categoria = state["categoria_atual"]
-        indice = CATEGORIAS_ISHIKAWA_ORDEM.index(categoria) + 1
         return {
-            "fase": fase,
+            "fase": "ishikawa",
             "categoria": categoria,
-            "indice": indice,
+            "indice": CATEGORIAS_ISHIKAWA_ORDEM.index(categoria) + 1,
             "total": len(CATEGORIAS_ISHIKAWA_ORDEM),
         }
-    return {"fase": fase, "indice": state["numero_porque"], "total": 5}
+    return {"fase": "porques", "indice": state["numero_porque"], "total": TOTAL_PORQUES}
 
-
-def calcular_sensor_metrics(
-    leituras: list, regras: dict
-) -> tuple[dict[str, MetricaSensor], list[str]]:
-    """Média/mínimo/máximo por parâmetro de biosensor e quais estão fora da
-    faixa aceitável (config/regras_bioprocesso.yaml) -- reusado por
-    preparar_contexto e por GET /api/lotes (backend/main.py), que mostra o
-    histórico de parâmetros ao operador antes/durante a investigação. Um
-    parâmetro é considerado fora da faixa se o mínimo OU o máximo das
-    leituras ultrapassa aceitavel_min/aceitavel_max -- não a média."""
-    sensor_metrics: dict[str, MetricaSensor] = {}
-    parametros_fora_da_faixa: list[str] = []
-    for param in PARAMETROS_BIOSENSOR:
-        valores = [r[param] for r in leituras]
-        faixa = regras["parametros_biosensor"][param]
-        minimo, maximo = min(valores), max(valores)
-        dentro = faixa["aceitavel_min"] <= minimo and maximo <= faixa["aceitavel_max"]
-        sensor_metrics[param] = MetricaSensor(
-            parametro=param,
-            media=sum(valores) / len(valores),
-            minimo=minimo,
-            maximo=maximo,
-            unidade=faixa["unidade"],
-            dentro_da_faixa=dentro,
-        )
-        if not dentro:
-            parametros_fora_da_faixa.append(param)
-    return sensor_metrics, parametros_fora_da_faixa
-
-
-# --------------------------------------------------------------- workflow --
 
 def preparar_contexto(state: AgentState) -> dict:
-    """Determinístico: SELECT em batches/sensor_readings, calcula
-    sensor_metrics e parametros_fora_da_faixa comparando contra
-    config/regras_bioprocesso.yaml, monta a NaoConformidade."""
-    from root_cause_agent.config import carregar_regras_setor
-
-    regras = carregar_regras_setor()
-
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    try:
-        batch = conn.execute(
-            "SELECT id, upload_date, status, compliance_score, risk_prediction "
-            "FROM batches WHERE id = ?",
-            (state["batch_id"],),
-        ).fetchone()
-        if batch is None:
-            raise ValueError(f"Lote {state['batch_id']} não encontrado.")
-        leituras = conn.execute(
-            "SELECT temperature, ph, dissolved_oxygen, pressure, agitator_speed "
-            "FROM sensor_readings WHERE batch_id = ?",
-            (state["batch_id"],),
-        ).fetchall()
-    finally:
-        conn.close()
-
-    thresholds = regras["classification_thresholds"]
-    score = batch["compliance_score"]
-    if score >= thresholds["acceptable_min"]:
-        classification = Classification.ACCEPTABLE
-    elif score >= thresholds["warning_min"]:
-        classification = Classification.WARNING
-    else:
-        classification = Classification.CRITICAL
-
-    sensor_metrics, parametros_fora_da_faixa = calcular_sensor_metrics(leituras, regras)
-
-    nc_input = NaoConformidade(
-        batch_id=batch["id"],
-        upload_date=batch["upload_date"],
-        compliance_score=score,
-        classification=classification,
-        risk_prediction=RiskPrediction(batch["risk_prediction"]),
-        sensor_metrics=sensor_metrics,
-        parametros_fora_da_faixa=parametros_fora_da_faixa,
-    )
-
+    """Carrega o lote e inicia um ciclo, preservando os ciclos anteriores."""
     return {
-        "nc_input": nc_input,
-        "regras_setor": regras,
+        "nc_input": montar_nao_conformidade(state["batch_id"]),
+        "regras_setor": carregar_regras_setor(),
         "categoria_atual": CATEGORIAS_ISHIKAWA_ORDEM[0],
         "respostas_ishikawa": {},
         "categoria_principal": None,
@@ -198,39 +123,24 @@ def preparar_contexto(state: AgentState) -> dict:
         "candidatos_rag": [],
         "recomendacao_tratativa": None,
         "diagnostico": None,
+        "relatorio_json": None,
         "ciclos_anteriores": state.get("ciclos_anteriores", []),
-        "messages": _limpar_mensagens(state) if state.get("messages") else [],
+        "messages": _limpar_mensagens(state),
     }
 
 
-# ----------------------------------------------------------- nós agênticos --
-
-def _formular_pergunta(state: AgentState, instrucao_sistema: str, contexto_humano: str) -> dict:
-    """Compartilhado por formular_pergunta_ishikawa/formular_porque: na
-    primeira chamada (sem mensagens pendentes) o LLM tem a ferramenta
-    disponível; se ele optar por não chamá-la, ou na segunda chamada (após
-    o resultado da ferramenta), a pergunta final vem no conteúdo da
-    resposta -- no máximo 1 consulta à ferramenta por pergunta, porque só
-    a primeira chamada tem a tool vinculada."""
-    primeira_chamada = not state["messages"]
-    if primeira_chamada:
-        mensagens_novas = [
-            SystemMessage(content=instrucao_sistema),
-            HumanMessage(content=contexto_humano),
-        ]
-        llm_chamada = get_llm().bind_tools(TOOLS)
-        entrada = mensagens_novas
+def _formular_pergunta(state: AgentState, instrucao: str, contexto: str) -> dict:
+    """Só a primeira chamada tem ferramentas, o que limita a uma consulta por pergunta."""
+    if state["messages"]:
+        novas = []
+        resposta = _invocar_ou_falhar(get_llm().invoke, state["messages"])
     else:
-        mensagens_novas = []
-        llm_chamada = get_llm()
-        entrada = state["messages"]
+        novas = _mensagens(instrucao, contexto)
+        resposta = _invocar_ou_falhar(get_llm().bind_tools(TOOLS).invoke, novas)
 
-    resposta = _invocar_ou_falhar(llm_chamada.invoke, entrada)
-    atualizacao: dict = {"messages": mensagens_novas + [resposta]}
+    atualizacao: dict = {"messages": [*novas, resposta]}
     if not getattr(resposta, "tool_calls", None):
-        # .text (não .content): alguns modelos (ex. gemini-2.5-flash) devolvem
-        # content como lista de blocos estruturados, não string simples --
-        # .text normaliza os dois formatos.
+        # .text normaliza provedores que devolvem content em blocos.
         atualizacao["pergunta_atual"] = resposta.text
     return atualizacao
 
@@ -255,13 +165,6 @@ def formular_pergunta_ishikawa(state: AgentState) -> dict:
 
 
 def orquestrar_analise(state: AgentState) -> dict:
-    """Papel de 'orquestrador', implementado como nó (não agente separado --
-    ver specs/design.md § Decisão de simplicidade)."""
-
-    class _Analise(BaseModel):
-        categoria_principal: CategoriaAnalise
-        categorias_descartadas: list[CategoriaDescartada]
-
     respostas_texto = "\n".join(
         f"- {cat}: {state['respostas_ishikawa'][cat].resposta}" for cat in CATEGORIAS_ISHIKAWA_ORDEM
     )
@@ -274,10 +177,7 @@ def orquestrar_analise(state: AgentState) -> dict:
         "inconsistências entre as respostas."
     )
     contexto = _resumo_nc(state["nc_input"]) + "\n\nRespostas:\n" + respostas_texto
-    resultado = _invocar_ou_falhar(
-        get_llm().with_structured_output(_Analise).invoke,
-        [SystemMessage(content=instrucao), HumanMessage(content=contexto)],
-    )
+    resultado = _estruturar(_Analise, instrucao, contexto)
     return {
         "categoria_principal": resultado.categoria_principal,
         "categorias_descartadas": resultado.categorias_descartadas,
@@ -285,19 +185,8 @@ def orquestrar_analise(state: AgentState) -> dict:
 
 
 def pre_busca_rag(state: AgentState) -> dict:
-    """Ramo paralelo a formular_porque, disparado junto a partir de
-    orquestrar_analise (fan-out em graph.py) -- só depende de
-    categoria_principal, não da cadeia de 5 Porquês, então roda
-    independentemente do loop com o operador. Determinístico: busca por
-    similaridade na base de conhecimento (root_cause_agent/rag.py), sem
-    chamar o LLM diretamente -- mas embed_documents/embed_query
-    (langchain_google_genai) chama a API de embeddings do Gemini sempre,
-    independente do LLM_PROVIDER configurado pra get_llm() (não faz parte
-    da cadeia de fallback, ver config.py::get_llm()). Um erro ali (cota
-    esgotada, rede) não pode derrubar a investigação inteira por uma
-    recomendação que é só um reforço: sem candidatos, recomendar_tratativa
-    já degrada graciosamente (contexto_rag genérico), então aqui só loga o
-    problema e segue com candidatos_rag vazio."""
+    """Roda em paralelo a formular_porque. Uma falha de embeddings não
+    interrompe a investigação: a recomendação segue sem candidatos."""
     try:
         candidatos = buscar_candidatos(
             state["categoria_principal"].categoria, _resumo_nc(state["nc_input"])
@@ -331,12 +220,6 @@ def formular_porque(state: AgentState) -> dict:
 
 
 def gerar_causa_raiz(state: AgentState) -> dict:
-    """Papel de 'relatório', também implementado como nó."""
-
-    class _CausaRaiz(BaseModel):
-        causa_raiz: str
-        narrativa: str
-
     porques_texto = "\n".join(
         f"{p.numero}. {p.pergunta} -> {p.resposta}" for p in state["cadeia_porques"]
     )
@@ -351,10 +234,7 @@ def gerar_causa_raiz(state: AgentState) -> dict:
         + f"\nCategoria principal: {state['categoria_principal'].categoria} "
         f"({state['categoria_principal'].justificativa})\nCadeia de 5 Porquês:\n{porques_texto}"
     )
-    resultado = _invocar_ou_falhar(
-        get_llm().with_structured_output(_CausaRaiz).invoke,
-        [SystemMessage(content=instrucao), HumanMessage(content=contexto)],
-    )
+    resultado = _estruturar(_CausaRaiz, instrucao, contexto)
 
     diagnostico = Diagnostico(
         nc=state["nc_input"],
@@ -367,16 +247,11 @@ def gerar_causa_raiz(state: AgentState) -> dict:
         ciclos_anteriores=state["ciclos_anteriores"],
         gerado_em=datetime.now(UTC),
     )
-    return {"diagnostico": diagnostico}
+    # O link do ciclo anterior não vale para o novo diagnóstico.
+    return {"diagnostico": diagnostico, "relatorio_json": None}
 
 
 def _consultar_recorrencia_se_llm_decidir(state: AgentState) -> list:
-    """Tool genuína (specs/fase02/design.md § Tool `consultar_recorrencia`):
-    a decisão de checar recorrência é do LLM, não uma automação embutida no
-    nó -- diferente de pre_busca_rag/buscar_candidatos, chamada sempre.
-    categoria_principal/parametros_fora_da_faixa vêm do estado via
-    InjectedState (a tool nem aceita argumento do LLM), então o único grau
-    de liberdade do modelo é chamar ou não chamar."""
     instrucao = (
         "Antes de recomendar a tratativa para esta não-conformidade de "
         "bioprocesso, avalie se vale a pena checar se um caso semelhante já "
@@ -385,7 +260,7 @@ def _consultar_recorrencia_se_llm_decidir(state: AgentState) -> list:
     )
     resposta = _invocar_ou_falhar(
         get_llm().bind_tools([consultar_recorrencia]).invoke,
-        [SystemMessage(content=instrucao), HumanMessage(content=_resumo_nc(state["nc_input"]))],
+        _mensagens(instrucao, _resumo_nc(state["nc_input"])),
     )
     if not getattr(resposta, "tool_calls", None):
         return []
@@ -393,19 +268,6 @@ def _consultar_recorrencia_se_llm_decidir(state: AgentState) -> list:
 
 
 def recomendar_tratativa(state: AgentState) -> dict:
-    """Converge os 2 ramos paralelos (gerar_causa_raiz, ao fim do loop dos
-    5 Porquês, e pre_busca_rag) -- ver specs/fase02/design.md § Grafo.
-    Recebe o Diagnostico completo (causa raiz + narrativa) e os candidatos
-    do RAG (chunks relevantes, não documentos inteiros), consulta a
-    recorrência (tool `consultar_recorrencia`, decidida pelo LLM) e
-    sintetiza uma recomendação textual de tratativa. Atualiza o Diagnostico
-    já produzido por gerar_causa_raiz em vez de criar um novo (model_copy),
-    porque os demais campos (nc, respostas_ishikawa, cadeia_de_porques
-    etc.) não mudam aqui."""
-
-    class _Recomendacao(BaseModel):
-        recomendacao_tratativa: str
-
     candidatos = state["candidatos_rag"]
     diagnostico = state["diagnostico"]
 
@@ -436,10 +298,7 @@ def recomendar_tratativa(state: AgentState) -> dict:
         f"Trechos de referência:\n{contexto_rag}\n\n"
         f"Casos semelhantes anteriores:\n{contexto_recorrencia}"
     )
-    resultado = _invocar_ou_falhar(
-        get_llm().with_structured_output(_Recomendacao).invoke,
-        [SystemMessage(content=instrucao), HumanMessage(content=contexto)],
-    )
+    resultado = _estruturar(_Recomendacao, instrucao, contexto)
 
     fontes = sorted({c.fonte for c in candidatos})
     diagnostico_atualizado = diagnostico.model_copy(
@@ -452,8 +311,6 @@ def recomendar_tratativa(state: AgentState) -> dict:
     return {"diagnostico": diagnostico_atualizado}
 
 
-# ------------------------------------------------------- human-in-the-loop --
-
 def _erro_camada_1(resposta: str) -> str:
     if len(resposta) > TAMANHO_MAXIMO_RESPOSTA:
         return f"Resposta longa demais (máximo de {TAMANHO_MAXIMO_RESPOSTA} caracteres)."
@@ -461,75 +318,62 @@ def _erro_camada_1(resposta: str) -> str:
 
 
 def perguntar_operador(state: AgentState) -> dict:
-    """Mostra pergunta_atual e pausa via interrupt() -- a API captura a
-    resposta e retoma via Command(resume=...). Camada 1 (determinística,
-    tools.py::validar_resposta_operador): resposta vazia, longa demais ou
-    evasiva -> chama interrupt() de novo com um sinal de erro, sem avançar
-    o grafo. Guardrail MAX_TENTATIVAS_CAMADA_1 (Fase 2, governança): a
-    partir da tentativa que excede o limite, levanta
-    LimiteTentativasExcedidoError em vez de pedir de novo indefinidamente.
+    """Pausa até o operador responder e repete a pergunta enquanto a
+    resposta for rejeitada pela Camada 1, até o limite de tentativas."""
+    payload = {
+        "pergunta": state["pergunta_atual"],
+        "nc": state["nc_input"].model_dump(mode="json"),
+        **_progresso_pergunta(state),
+    }
+    erro = state.get("erro_informatividade")
+    for _ in range(MAX_TENTATIVAS_CAMADA_1):
+        resposta = interrupt({**payload, "erro": erro} if erro else payload)
+        if validar_resposta_operador(resposta):
+            return {
+                "tentativas_pergunta_atual": [*state["tentativas_pergunta_atual"], resposta],
+                "erro_informatividade": None,
+            }
+        erro = _erro_camada_1(resposta)
+    raise LimiteTentativasExcedidoError(
+        f"Limite de {MAX_TENTATIVAS_CAMADA_1} respostas rejeitadas atingido para esta pergunta."
+    )
 
-    Se a tentativa anterior foi rejeitada pela Camada 2 (agêntica, ver
-    avaliar_informatividade), erro_informatividade já vem preenchido no
-    state -- entra no primeiro payload, não só nas repetições da Camada 1,
-    senão o operador vê a mesma pergunta de novo sem nenhuma explicação."""
-    pergunta = state["pergunta_atual"]
-    nc = state["nc_input"].model_dump(mode="json")
-    payload = {"pergunta": pergunta, "nc": nc, **_progresso_pergunta(state)}
-    if state.get("erro_informatividade"):
-        payload["erro"] = state["erro_informatividade"]
-    resposta = interrupt(payload)
-    tentativas_camada_1 = 0
-    while not validar_resposta_operador(resposta):
-        tentativas_camada_1 += 1
-        if tentativas_camada_1 >= MAX_TENTATIVAS_CAMADA_1:
-            raise LimiteTentativasExcedidoError(
-                f"Limite de {MAX_TENTATIVAS_CAMADA_1} respostas rejeitadas "
-                "atingido para esta pergunta."
-            )
-        payload = {
-            "pergunta": pergunta,
-            "nc": nc,
-            **_progresso_pergunta(state),
-            "erro": _erro_camada_1(resposta),
-        }
-        resposta = interrupt(payload)
+
+def _registrar_ishikawa(state: AgentState, resposta: dict) -> dict:
+    categoria = state["categoria_atual"]
+    proximo = CATEGORIAS_ISHIKAWA_ORDEM.index(categoria) + 1
     return {
-        "tentativas_pergunta_atual": state["tentativas_pergunta_atual"] + [resposta],
-        "erro_informatividade": None,
+        "respostas_ishikawa": {
+            **state["respostas_ishikawa"],
+            categoria: RespostaIshikawa(categoria=categoria, **resposta),
+        },
+        "categoria_atual": (
+            CATEGORIAS_ISHIKAWA_ORDEM[proximo] if proximo < len(CATEGORIAS_ISHIKAWA_ORDEM) else None
+        ),
+    }
+
+
+def _registrar_porque(state: AgentState, resposta: dict) -> dict:
+    numero = state["numero_porque"]
+    return {
+        "cadeia_porques": [*state["cadeia_porques"], PorQue(numero=numero, **resposta)],
+        "numero_porque": numero + 1,
     }
 
 
 def avaliar_informatividade(state: AgentState) -> dict:
-    """Camada 2 (agêntica, no máximo 2 tentativas por pergunta): julga se a
-    última tentativa de fato informa a pergunta feita. Não informativa e é
-    a 1ª tentativa -> não avança nada, só preenche erro_informatividade
-    (perguntar_operador pede de novo mostrando esse aviso, 2ª e última
-    chance). Informativa, ou não informativa mas 2ª tentativa esgotada ->
-    grava a resposta final e avança a fase."""
-
-    class _Julgamento(BaseModel):
-        informativa: bool
-
+    """Camada 2: o LLM julga se a resposta informa a pergunta. Esgotadas as
+    tentativas, a investigação avança e registra `informativa=False`."""
     pergunta = state["pergunta_atual"]
     tentativas = state["tentativas_pergunta_atual"]
-    ultima = tentativas[-1]
-
-    julgamento = _invocar_ou_falhar(
-        get_llm().with_structured_output(_Julgamento).invoke,
-        [
-            SystemMessage(
-                content=(
-                    "Julgue se a resposta do operador realmente informa a "
-                    "pergunta feita -- não é sobre estar 'certa', é sobre não "
-                    "ser vaga, fora do assunto ou contraditória."
-                )
-            ),
-            HumanMessage(content=f"Pergunta: {pergunta}\nResposta: {ultima}"),
-        ],
+    julgamento = _estruturar(
+        _Julgamento,
+        "Julgue se a resposta do operador realmente informa a "
+        "pergunta feita -- não é sobre estar 'certa', é sobre não "
+        "ser vaga, fora do assunto ou contraditória.",
+        f"Pergunta: {pergunta}\nResposta: {tentativas[-1]}",
     )
-
-    if not julgamento.informativa and len(tentativas) < 2:
+    if not julgamento.informativa and len(tentativas) < MAX_TENTATIVAS_CAMADA_2:
         return {
             "erro_informatividade": (
                 "Essa resposta parece pouco específica para a pergunta. "
@@ -537,64 +381,28 @@ def avaliar_informatividade(state: AgentState) -> dict:
             )
         }
 
-    informativa_final = julgamento.informativa
-    fase = _fase_atual(state)
-
-    if fase == "ishikawa":
-        categoria = state["categoria_atual"]
-        entrada = RespostaIshikawa(
-            categoria=categoria,
-            pergunta=pergunta,
-            resposta=ultima,
-            tentativas=list(tentativas),
-            informativa=informativa_final,
-        )
-        respostas = {**state["respostas_ishikawa"], categoria: entrada}
-        indice = CATEGORIAS_ISHIKAWA_ORDEM.index(categoria)
-        ainda_ha_proxima = indice + 1 < len(CATEGORIAS_ISHIKAWA_ORDEM)
-        proxima = CATEGORIAS_ISHIKAWA_ORDEM[indice + 1] if ainda_ha_proxima else None
-        return {
-            "respostas_ishikawa": respostas,
-            "categoria_atual": proxima,
-            "tentativas_pergunta_atual": [],
-            "pergunta_atual": None,
-            "messages": _limpar_mensagens(state),
-        }
-
-    entrada = PorQue(
-        numero=state["numero_porque"],
-        pergunta=pergunta,
-        resposta=ultima,
-        tentativas=list(tentativas),
-        informativa=informativa_final,
-    )
+    resposta = {
+        "pergunta": pergunta,
+        "resposta": tentativas[-1],
+        "tentativas": list(tentativas),
+        "informativa": julgamento.informativa,
+    }
+    registrar = _registrar_ishikawa if _em_ishikawa(state) else _registrar_porque
     return {
-        "cadeia_porques": state["cadeia_porques"] + [entrada],
-        "numero_porque": state["numero_porque"] + 1,
+        **registrar(state, resposta),
         "tentativas_pergunta_atual": [],
         "pergunta_atual": None,
         "messages": _limpar_mensagens(state),
     }
 
 
-# ------------------------------------------------------- roteamento (graph.py) --
-
 def rotear_apos_ferramenta(state: AgentState) -> str:
-    """usar_ferramenta é compartilhado pelas duas fases -- volta pro nó que
-    chamou, conforme a fase atual."""
-    if state["categoria_principal"] is None:
-        return "formular_pergunta_ishikawa"
-    return "formular_porque"
+    return "formular_pergunta_ishikawa" if _em_ishikawa(state) else "formular_porque"
 
 
 def rotear_apos_avaliar(state: AgentState) -> str:
     if state["pergunta_atual"] is not None:
-        # avaliar_informatividade não avançou (não informativa, 1a tentativa)
         return "perguntar_operador"
-    if state["categoria_principal"] is None:
-        if state["categoria_atual"] is not None:
-            return "formular_pergunta_ishikawa"
-        return "orquestrar_analise"
-    if state["numero_porque"] <= 5:
-        return "formular_porque"
-    return "gerar_causa_raiz"
+    if _em_ishikawa(state):
+        return "formular_pergunta_ishikawa" if state["categoria_atual"] else "orquestrar_analise"
+    return "formular_porque" if state["numero_porque"] <= TOTAL_PORQUES else "gerar_causa_raiz"
